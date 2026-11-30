@@ -228,6 +228,7 @@ function detectKind(bytes, name, mime) {
   if (head.startsWith('PK') && ext !== 'zip') return 'hwp';                                            // HWPX (ZIP)
   if (/^image\//.test(mime || '') || /^(jpe?g|png|webp|gif|heic|bmp)$/.test(ext)) return 'image';
   if ((bytes[0] === 0xff && bytes[1] === 0xd8) || head.startsWith('\x89PNG')) return 'image';
+  if (looksText(bytes)) return 'text'; // 그 밖의 글 파일은 글자 노트로
   return '';
 }
 
@@ -487,20 +488,50 @@ function decodeText(bytes) {
 /** HTML 에서 눈에 보이는 글만 (줄 바꿈 유지). 글이 거의 없고 스크립트로 움직이는 웹 앱이면 알려 줌 */
 function htmlToText(src) {
   const doc = new DOMParser().parseFromString(src, 'text/html');
-  const code = [...doc.querySelectorAll('script')].reduce((n, el) => n + el.textContent.length, 0); // 프로그램 코드 길이
+  const code = [...doc.querySelectorAll('script')].map((el) => el.textContent).join('\n'); // 프로그램 코드
   for (const el of doc.querySelectorAll('script,style,noscript,template,svg,canvas,iframe,button,select,head')) el.remove();
   for (const el of doc.querySelectorAll('br')) el.replaceWith('\n');
   for (const el of doc.querySelectorAll('li')) el.prepend('• ');
   for (const el of doc.querySelectorAll('p,div,li,tr,h1,h2,h3,h4,h5,h6,section,article,header,footer,blockquote,pre,table,ul,ol,dd,dt')) { el.prepend('\n'); el.append('\n'); }
   for (const el of doc.querySelectorAll('td,th')) el.append('\t');
   const text = (doc.body ? doc.body.textContent : '').replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  // 보이는 글은 거의 없고 프로그램 코드가 훨씬 많으면 웹 앱(계산기·게임 등)
-  if (text.length < 300 && code > Math.max(2000, text.length * 10)) {
-    const e = new Error('계산기·게임 같은 웹 앱이라 노트로 바꿀 글이 없어요. 크롬·삼성 인터넷에서 열어 쓰세요');
-    e.webApp = true;
-    throw e;
+  // 보이는 글은 거의 없고 프로그램 코드가 훨씬 많으면 웹 앱(계산기·게임 등):
+  // 화면 글·설명서 같은 사람이 읽는 글은 코드 안 문자열에 들어 있으므로 그걸 꺼냄
+  if (text.length < 300 && code.length > Math.max(2000, text.length * 10)) {
+    const more = scriptStrings(code);
+    if (!more.trim() && !text.trim()) throw new Error('알아볼 수 있는 글이 없어요');
+    return [text, more].filter((x) => x.trim()).join('\n\n');
   }
   return text;
+}
+/** 프로그램 코드 안의 문자열 중 한글이 든 것(화면 글·안내·설명서)만 꺼내 읽을 수 있는 글로 */
+function scriptStrings(code) {
+  const out = [], re = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
+  const unesc = (x) => x.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\(.)/g, (_, c) => ({ n: '\n', t: '\t', r: '' }[c] ?? c));
+  let m;
+  while ((m = re.exec(code))) {
+    let t = m[1] ?? m[2] ?? m[3];
+    if (!/[가-힣]/.test(t)) continue;
+    t = unesc(t).replace(/\$\{[^}]*\}/g, '');
+    if (/<[a-z][^>]*>/i.test(t)) { // HTML 조각이면 태그를 빼고 줄 바꿈은 살림
+      t = t.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d|tr|ul|ol|section)>/gi, '\n').replace(/<li[^>]*>/gi, '• ').replace(/<[^>]+>/g, '');
+      t = new DOMParser().parseFromString(`<body>${t.replace(/</g, '&lt;')}`, 'text/html').body.textContent; // &amp; 같은 것 풀기
+    }
+    t = t.replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (t.replace(/[^가-힣]/g, '').length >= 2 && out[out.length - 1] !== t) out.push(t);
+  }
+  return out.join('\n');
+}
+/** 처음 부분이 사람이 읽을 수 있는 글(UTF-8·UTF-16)인지: 아무 확장자의 글 파일(.json·.csv·.xml·.js 등)도 받기 위해 */
+function looksText(bytes) {
+  const head = bytes.subarray(0, 8192);
+  if (!head.length) return false;
+  if ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff)) return true;
+  if (head.includes(0)) return false;
+  const t = new TextDecoder('utf-8').decode(head);
+  const bad = (t.match(/[\ufffd\u0001-\u0008\u000e-\u001f]/g) || []).length;
+  return bad <= Math.max(2, t.length / 200);
 }
 async function textPages(bytes, kind) {
   const src = decodeText(bytes);
