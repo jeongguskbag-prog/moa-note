@@ -141,7 +141,7 @@ longPress($('folders'), '[data-f]', async (b) => {
 
 $('search').addEventListener('input', () => { H.query = $('search').value.trim().toLowerCase(); renderGrid(); });
 
-const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트' };
+const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글' };
 async function renderGrid() {
   const q = H.query;
   const list = H.notes
@@ -220,6 +220,8 @@ function detectKind(bytes, name, mime) {
   const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase() || '';
   const head = String.fromCharCode(...bytes.subarray(0, 8));
   if (head.startsWith('%PDF') || ext === 'pdf' || mime === 'application/pdf') return 'pdf';
+  if (/^(html?|xhtml|mhtml?)$/.test(ext) || mime === 'text/html' || /^\s*(<!doctype html|<html)/i.test(new TextDecoder().decode(bytes.subarray(0, 200)))) return 'html';
+  if (/^(txt|md|markdown|text|log|csv)$/.test(ext) || /^text\/plain/.test(mime || '')) return 'text';
   if (ext === 'sdocx' || ext === 'sdoc' || (head.startsWith('PK') && zipHas(bytes, 'note.note'))) return 'sdoc'; // 삼성 노트
   if (ext === 'hwp' || ext === 'hwpx' || /hwp/i.test(mime || '')) return 'hwp';
   if (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) return 'hwp'; // HWP 5.0 (OLE)
@@ -240,6 +242,7 @@ async function importBytes(bytes, name, mime) {
     if (kind === 'pdf') pages = await pdfPages(bytes, name);
     else if (kind === 'hwp') pages = await hwpPages(bytes, name);
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
+    else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
     else pages = [await imagePage(bytes, mime)];
     if (!pages.length) throw new Error('쪽이 없어요');
     // HWP 는 원본도 같이 보관 → 나중에 "원본 글자 고치기"·"HWP 로 저장"
@@ -444,6 +447,70 @@ function sdocStrokes(b, k) {
   });
   return out;
 }
+/** 글자를 첫 쪽부터 글자 상자로 채움. 쪽이 모자라면 같은 크기의 빈 쪽을 더함 */
+function fillText(pages, text) {
+  text = String(text || '').replace(/\s+$/, '');
+  if (!text) return;
+  if (!pages.length) pages.push(blankPage('blank'));
+  const size = 20, lineH = size * 1.35, perPage = Math.max(1, Math.floor((pages[0].h - 120) / lineH));
+  // 긴 줄은 화면에서 접혀 여러 줄이 되므로, 접힌 줄 수로 세어 쪽을 나눔
+  const cpl = Math.floor((PAGE_W - 120) / (size * 0.95));
+  let pi = 0, used = 0, buf = [];
+  const flush = () => {
+    if (!buf.length) return;
+    if (!pages[pi]) pages.push({ ...blankPage('blank'), h: pages[0].h });
+    pages[pi].texts.push({ id: uid(), x: 60, y: 60, text: buf.join('\n'), size, color: '#111827', w: PAGE_W - 120 });
+    pi++; used = 0; buf = [];
+  };
+  for (const whole of text.split('\n')) {
+    // 한 쪽보다 긴 문단은 쪽 크기만큼 잘라서
+    const max = cpl * perPage;
+    for (let o = 0; o === 0 || o < whole.length; o += max) {
+      const ln = whole.slice(o, o + max);
+      const need = Math.max(1, Math.ceil(ln.length / cpl));
+      if (used + need > perPage) flush();
+      buf.push(ln); used += need;
+    }
+  }
+  flush();
+}
+
+// ---------- 웹 문서(.html)·글 파일(.txt·.md) → 글자 노트 ----------
+function decodeText(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  const u = new TextDecoder('utf-8').decode(bytes);
+  // 깨진 글자가 많으면 옛 한글 파일(EUC-KR)로 다시 읽음
+  if ((u.match(/\ufffd/g) || []).length > 3) { try { return new TextDecoder('euc-kr').decode(bytes); } catch { /* utf-8 그대로 */ } }
+  return u;
+}
+/** HTML 에서 눈에 보이는 글만 (줄 바꿈 유지). 글이 거의 없고 스크립트로 움직이는 웹 앱이면 알려 줌 */
+function htmlToText(src) {
+  const doc = new DOMParser().parseFromString(src, 'text/html');
+  const code = [...doc.querySelectorAll('script')].reduce((n, el) => n + el.textContent.length, 0); // 프로그램 코드 길이
+  for (const el of doc.querySelectorAll('script,style,noscript,template,svg,canvas,iframe,button,select,head')) el.remove();
+  for (const el of doc.querySelectorAll('br')) el.replaceWith('\n');
+  for (const el of doc.querySelectorAll('li')) el.prepend('• ');
+  for (const el of doc.querySelectorAll('p,div,li,tr,h1,h2,h3,h4,h5,h6,section,article,header,footer,blockquote,pre,table,ul,ol,dd,dt')) { el.prepend('\n'); el.append('\n'); }
+  for (const el of doc.querySelectorAll('td,th')) el.append('\t');
+  const text = (doc.body ? doc.body.textContent : '').replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // 보이는 글은 거의 없고 프로그램 코드가 훨씬 많으면 웹 앱(계산기·게임 등)
+  if (text.length < 300 && code > Math.max(2000, text.length * 10)) {
+    const e = new Error('계산기·게임 같은 웹 앱이라 노트로 바꿀 글이 없어요. 크롬·삼성 인터넷에서 열어 쓰세요');
+    e.webApp = true;
+    throw e;
+  }
+  return text;
+}
+async function textPages(bytes, kind) {
+  const src = decodeText(bytes);
+  const text = kind === 'html' ? htmlToText(src) : src.replace(/\r\n?/g, '\n');
+  if (!text.trim()) throw new Error('글자가 없어요');
+  const pages = [blankPage('blank')];
+  fillText(pages, text);
+  return pages;
+}
+
 async function sdocPages(bytes) {
   const z = await unzip(bytes);
   const note = z.get('note.note');
@@ -463,25 +530,7 @@ async function sdocPages(bytes) {
   });
   if (!pages.length) pages.push(blankPage('blank'));
   // 본문 글자는 첫 쪽부터 글자 상자로 (쪽 높이에 맞춰 나눔)
-  const text = sdocText(note).replace(/\s+$/, '');
-  if (text) {
-    const size = 20, lineH = size * 1.35, perPage = Math.max(1, Math.floor((pages[0].h - 120) / lineH));
-    // 긴 줄은 화면에서 접혀 여러 줄이 되므로, 접힌 줄 수로 세어 쪽을 나눔
-    const cpl = Math.floor((PAGE_W - 120) / (size * 0.95));
-    let pi = 0, used = 0, buf = [];
-    const flush = () => {
-      if (!buf.length) return;
-      if (!pages[pi]) pages.push({ ...blankPage('blank'), h: pages[0].h });
-      pages[pi].texts.push({ id: uid(), x: 60, y: 60, text: buf.join('\n'), size, color: '#111827', w: PAGE_W - 120 });
-      pi++; used = 0; buf = [];
-    };
-    for (const ln of text.split('\n')) {
-      const need = Math.max(1, Math.ceil(ln.length / cpl));
-      if (used + need > perPage) flush();
-      buf.push(ln); used += need;
-    }
-    flush();
-  }
+  fillText(pages, sdocText(note));
   return pages;
 }
 
