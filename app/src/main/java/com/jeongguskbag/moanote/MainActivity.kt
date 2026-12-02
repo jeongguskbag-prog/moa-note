@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -23,10 +25,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -39,6 +43,40 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var web: WebView
     private val io = Executors.newSingleThreadExecutor()
+
+    /** 소리로 읽기 (기기의 TTS 엔진). 처음 쓸 때 켬 */
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private val ttsPending = mutableListOf<() -> Unit>()
+
+    private fun withTts(token: Int, then: (TextToSpeech) -> Unit) {
+        tts?.let { if (ttsReady) { then(it); return } }
+        ttsPending += { tts?.let(then) }
+        if (tts != null) return
+        tts = TextToSpeech(this) { status ->
+            val t = tts
+            if (status != TextToSpeech.SUCCESS || t == null) {
+                ttsPending.clear(); tts = null
+                js("moaApp.onSpeakError($token, ${JSONObject.quote("소리로 읽기를 켜지 못했어요. 설정 → 일반 → 글자 읽어주기(TTS)를 확인해 주세요")})")
+                return@TextToSpeech
+            }
+            val r = t.setLanguage(Locale.KOREAN)
+            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                js("moaApp.onSpeakError($token, ${JSONObject.quote("한국어 음성이 없어요. 설정 → 일반 → 글자 읽어주기(TTS) → 음성 데이터에서 한국어를 받아 주세요")})")
+            }
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String) {}
+                override fun onDone(id: String) { endOf(id)?.let { js("moaApp.onSpeakDone($it)") } }
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String) { endOf(id)?.let { js("moaApp.onSpeakError($it, '')") } }
+                override fun onError(id: String, errorCode: Int) { endOf(id)?.let { js("moaApp.onSpeakError($it, '')") } }
+            })
+            ttsReady = true
+            ttsPending.toList().forEach { it() }; ttsPending.clear()
+        }
+    }
+    /** "e:토큰" 은 한 덩어리의 마지막 표시 */
+    private fun endOf(id: String): Int? = if (id.startsWith("e:")) id.substring(2).toIntOrNull() else null
 
     @Volatile private var docBytes: ByteArray = ByteArray(0)
     private var pendingSave: ByteArray? = null
@@ -255,9 +293,30 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun exit() = runOnUiThread { finish() }
+
+        /** [{"t": 글} | {"p": 쉬는 ms}] 를 차례로 읽음. 다 읽으면 moaApp.onSpeakDone(token) */
+        @JavascriptInterface
+        fun speak(json: String, rate: Float, token: Int) = runOnUiThread {
+            withTts(token) { t ->
+                t.setSpeechRate(rate.coerceIn(0.5f, 2f))
+                val parts = runCatching { JSONArray(json) }.getOrElse { JSONArray() }
+                var mode = TextToSpeech.QUEUE_FLUSH
+                for (i in 0 until parts.length()) {
+                    val o = parts.optJSONObject(i) ?: continue
+                    if (o.has("t")) t.speak(o.getString("t"), mode, null, "u:$token:$i")
+                    else t.playSilentUtterance((o.optLong("p", 200) / rate).toLong().coerceIn(30, 3000), mode, "u:$token:$i")
+                    mode = TextToSpeech.QUEUE_ADD
+                }
+                t.playSilentUtterance(1, mode, "e:$token")
+            }
+        }
+
+        @JavascriptInterface
+        fun stopSpeak() = runOnUiThread { tts?.stop() }
     }
 
     override fun onDestroy() {
+        tts?.stop(); tts?.shutdown(); tts = null
         web.removeJavascriptInterface("MoaHost")
         web.destroy()
         io.shutdown()

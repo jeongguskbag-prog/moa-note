@@ -141,7 +141,7 @@ longPress($('folders'), '[data-f]', async (b) => {
 
 $('search').addEventListener('input', () => { H.query = $('search').value.trim().toLowerCase(); renderGrid(); });
 
-const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트' };
+const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글' };
 async function renderGrid() {
   const q = H.query;
   const list = H.notes
@@ -220,12 +220,15 @@ function detectKind(bytes, name, mime) {
   const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase() || '';
   const head = String.fromCharCode(...bytes.subarray(0, 8));
   if (head.startsWith('%PDF') || ext === 'pdf' || mime === 'application/pdf') return 'pdf';
+  if (/^(html?|xhtml|mhtml?)$/.test(ext) || mime === 'text/html' || /^\s*(<!doctype html|<html)/i.test(new TextDecoder().decode(bytes.subarray(0, 200)))) return 'html';
+  if (/^(txt|md|markdown|text|log|csv)$/.test(ext) || /^text\/plain/.test(mime || '')) return 'text';
   if (ext === 'sdocx' || ext === 'sdoc' || (head.startsWith('PK') && zipHas(bytes, 'note.note'))) return 'sdoc'; // 삼성 노트
   if (ext === 'hwp' || ext === 'hwpx' || /hwp/i.test(mime || '')) return 'hwp';
   if (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0) return 'hwp'; // HWP 5.0 (OLE)
   if (head.startsWith('PK') && ext !== 'zip') return 'hwp';                                            // HWPX (ZIP)
   if (/^image\//.test(mime || '') || /^(jpe?g|png|webp|gif|heic|bmp)$/.test(ext)) return 'image';
   if ((bytes[0] === 0xff && bytes[1] === 0xd8) || head.startsWith('\x89PNG')) return 'image';
+  if (looksText(bytes)) return 'text'; // 그 밖의 글 파일은 글자 노트로
   return '';
 }
 
@@ -240,6 +243,7 @@ async function importBytes(bytes, name, mime) {
     if (kind === 'pdf') pages = await pdfPages(bytes, name);
     else if (kind === 'hwp') pages = await hwpPages(bytes, name);
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
+    else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
     else pages = [await imagePage(bytes, mime)];
     if (!pages.length) throw new Error('쪽이 없어요');
     // HWP 는 원본도 같이 보관 → 나중에 "원본 글자 고치기"·"HWP 로 저장"
@@ -275,6 +279,43 @@ async function loadPdfJs() {
   }
   return pdfjs;
 }
+// ---------- 소리로 읽을 글 (가져올 때 쪽마다 page.say 에 저장) ----------
+/** pdf.js 글 조각 → 줄 단위 글 */
+function pdfPageText(tc) {
+  let out = '';
+  for (const it of tc.items) { if (it.str != null) { out += it.str; if (it.hasEOL) out += '\n'; } }
+  return out.replace(/[ \t]+\n/g, '\n').trim();
+}
+/** rhwp 쪽 SVG(글자마다 <text x y>) → 같은 높이의 글자를 줄로 묶고, 떨어진 글자 사이는 띄어 씀 */
+function svgText(svg) {
+  const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+  const rows = new Map();
+  for (const t of doc.querySelectorAll('text')) {
+    const tx = t.textContent;
+    if (!tx) continue;
+    // 위치는 x·y 또는 transform="translate(x,y) …" (장평·자간을 바꾼 글자)
+    const tr = /translate\(\s*([-\d.e]+)[ ,]+([-\d.e]+)/.exec(t.getAttribute('transform') || '');
+    const x = (parseFloat(t.getAttribute('x')) || 0) + (tr ? +tr[1] : 0), y = (parseFloat(t.getAttribute('y')) || 0) + (tr ? +tr[2] : 0);
+    if (!tr && t.getAttribute('x') == null) continue;
+    const fs = parseFloat(t.getAttribute('font-size')) || 12;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const key = Math.round(y / 3);
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push({ x, tx, fs });
+  }
+  return [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([, r]) => {
+    r.sort((a, b) => a.x - b.x);
+    let line = '', end = -1e9;
+    for (const g of r) {
+      if (line && g.x - end > g.fs * 0.45) line += ' ';
+      line += g.tx;
+      end = g.x + g.fs * (g.tx.length > 1 ? g.tx.length * 0.55 : /[\u0000-\u024f]/.test(g.tx) ? 0.55 : 1);
+    }
+    // 글자 사이를 띄운 제목("사 업 계 획 서")은 붙여서 한 낱말로 읽게
+    return line.trim().replace(/(?<![가-힣])[가-힣](?: [가-힣](?![가-힣])){2,}/g, (m) => m.replace(/ /g, ''));
+  }).filter(Boolean).join('\n');
+}
+
 async function pdfPages(bytes, name) {
   const lib = await loadPdfJs();
   const doc = await lib.getDocument({
@@ -293,7 +334,9 @@ async function pdfPages(bytes, name) {
       const g = c.getContext('2d');
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
       await pg.render({ canvasContext: g, viewport: vp }).promise;
-      pages.push(await pageFromCanvas(c));
+      const page = await pageFromCanvas(c);
+      try { page.say = pdfPageText(await pg.getTextContent()); } catch { /* 글이 없는 그림 PDF */ }
+      pages.push(page);
       pg.cleanup();
     }
   } finally { doc.destroy(); }
@@ -339,8 +382,11 @@ async function hwpPages(bytes, name) {
     busy(true, `${name} 가져오는 중… ${i + 1} / ${n}`);
     let w = PAGE_W, h = PAGE_H;
     try { const info = JSON.parse(doc.getPageInfo(i)); w = info.width; h = info.height; } catch { /* 기본 A4 */ }
-    const c = await svgToCanvas(doc.renderPageSvg(i), w, h, BG_W / w);
-    pages.push(await pageFromCanvas(c));
+    const svg = doc.renderPageSvg(i);
+    const c = await svgToCanvas(svg, w, h, BG_W / w);
+    const page = await pageFromCanvas(c);
+    try { page.say = svgText(svg); } catch { /* 읽을 글 없음 */ }
+    pages.push(page);
   }
   try { doc.free(); } catch { /* 무시 */ }
   return pages;
@@ -444,6 +490,100 @@ function sdocStrokes(b, k) {
   });
   return out;
 }
+/** 글자를 첫 쪽부터 글자 상자로 채움. 쪽이 모자라면 같은 크기의 빈 쪽을 더함 */
+function fillText(pages, text) {
+  text = String(text || '').replace(/\s+$/, '');
+  if (!text) return;
+  if (!pages.length) pages.push(blankPage('blank'));
+  const size = 20, lineH = size * 1.35, perPage = Math.max(1, Math.floor((pages[0].h - 120) / lineH));
+  // 긴 줄은 화면에서 접혀 여러 줄이 되므로, 접힌 줄 수로 세어 쪽을 나눔
+  const cpl = Math.floor((PAGE_W - 120) / (size * 0.95));
+  let pi = 0, used = 0, buf = [];
+  const flush = () => {
+    if (!buf.length) return;
+    if (!pages[pi]) pages.push({ ...blankPage('blank'), h: pages[0].h });
+    pages[pi].texts.push({ id: uid(), x: 60, y: 60, text: buf.join('\n'), size, color: '#111827', w: PAGE_W - 120 });
+    pi++; used = 0; buf = [];
+  };
+  for (const whole of text.split('\n')) {
+    // 한 쪽보다 긴 문단은 쪽 크기만큼 잘라서
+    const max = cpl * perPage;
+    for (let o = 0; o === 0 || o < whole.length; o += max) {
+      const ln = whole.slice(o, o + max);
+      const need = Math.max(1, Math.ceil(ln.length / cpl));
+      if (used + need > perPage) flush();
+      buf.push(ln); used += need;
+    }
+  }
+  flush();
+}
+
+// ---------- 웹 문서(.html)·글 파일(.txt·.md) → 글자 노트 ----------
+function decodeText(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  const u = new TextDecoder('utf-8').decode(bytes);
+  // 깨진 글자가 많으면 옛 한글 파일(EUC-KR)로 다시 읽음
+  if ((u.match(/\ufffd/g) || []).length > 3) { try { return new TextDecoder('euc-kr').decode(bytes); } catch { /* utf-8 그대로 */ } }
+  return u;
+}
+/** HTML 에서 눈에 보이는 글만 (줄 바꿈 유지). 글이 거의 없고 스크립트로 움직이는 웹 앱이면 알려 줌 */
+function htmlToText(src) {
+  const doc = new DOMParser().parseFromString(src, 'text/html');
+  const code = [...doc.querySelectorAll('script')].map((el) => el.textContent).join('\n'); // 프로그램 코드
+  for (const el of doc.querySelectorAll('script,style,noscript,template,svg,canvas,iframe,button,select,head')) el.remove();
+  for (const el of doc.querySelectorAll('br')) el.replaceWith('\n');
+  for (const el of doc.querySelectorAll('li')) el.prepend('• ');
+  for (const el of doc.querySelectorAll('p,div,li,tr,h1,h2,h3,h4,h5,h6,section,article,header,footer,blockquote,pre,table,ul,ol,dd,dt')) { el.prepend('\n'); el.append('\n'); }
+  for (const el of doc.querySelectorAll('td,th')) el.append('\t');
+  const text = (doc.body ? doc.body.textContent : '').replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // 보이는 글은 거의 없고 프로그램 코드가 훨씬 많으면 웹 앱(계산기·게임 등):
+  // 화면 글·설명서 같은 사람이 읽는 글은 코드 안 문자열에 들어 있으므로 그걸 꺼냄
+  if (text.length < 300 && code.length > Math.max(2000, text.length * 10)) {
+    const more = scriptStrings(code);
+    if (!more.trim() && !text.trim()) throw new Error('알아볼 수 있는 글이 없어요');
+    return [text, more].filter((x) => x.trim()).join('\n\n');
+  }
+  return text;
+}
+/** 프로그램 코드 안의 문자열 중 한글이 든 것(화면 글·안내·설명서)만 꺼내 읽을 수 있는 글로 */
+function scriptStrings(code) {
+  const out = [], re = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
+  const unesc = (x) => x.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\(.)/g, (_, c) => ({ n: '\n', t: '\t', r: '' }[c] ?? c));
+  let m;
+  while ((m = re.exec(code))) {
+    let t = m[1] ?? m[2] ?? m[3];
+    if (!/[가-힣]/.test(t)) continue;
+    t = unesc(t).replace(/\$\{[^}]*\}/g, '');
+    if (/<[a-z][^>]*>/i.test(t)) { // HTML 조각이면 태그를 빼고 줄 바꿈은 살림
+      t = t.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d|tr|ul|ol|section)>/gi, '\n').replace(/<li[^>]*>/gi, '• ').replace(/<[^>]+>/g, '');
+      t = new DOMParser().parseFromString(`<body>${t.replace(/</g, '&lt;')}`, 'text/html').body.textContent; // &amp; 같은 것 풀기
+    }
+    t = t.replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (t.replace(/[^가-힣]/g, '').length >= 2 && out[out.length - 1] !== t) out.push(t);
+  }
+  return out.join('\n');
+}
+/** 처음 부분이 사람이 읽을 수 있는 글(UTF-8·UTF-16)인지: 아무 확장자의 글 파일(.json·.csv·.xml·.js 등)도 받기 위해 */
+function looksText(bytes) {
+  const head = bytes.subarray(0, 8192);
+  if (!head.length) return false;
+  if ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff)) return true;
+  if (head.includes(0)) return false;
+  const t = new TextDecoder('utf-8').decode(head);
+  const bad = (t.match(/[\ufffd\u0001-\u0008\u000e-\u001f]/g) || []).length;
+  return bad <= Math.max(2, t.length / 200);
+}
+async function textPages(bytes, kind) {
+  const src = decodeText(bytes);
+  const text = kind === 'html' ? htmlToText(src) : src.replace(/\r\n?/g, '\n');
+  if (!text.trim()) throw new Error('글자가 없어요');
+  const pages = [blankPage('blank')];
+  fillText(pages, text);
+  return pages;
+}
+
 async function sdocPages(bytes) {
   const z = await unzip(bytes);
   const note = z.get('note.note');
@@ -463,25 +603,7 @@ async function sdocPages(bytes) {
   });
   if (!pages.length) pages.push(blankPage('blank'));
   // 본문 글자는 첫 쪽부터 글자 상자로 (쪽 높이에 맞춰 나눔)
-  const text = sdocText(note).replace(/\s+$/, '');
-  if (text) {
-    const size = 20, lineH = size * 1.35, perPage = Math.max(1, Math.floor((pages[0].h - 120) / lineH));
-    // 긴 줄은 화면에서 접혀 여러 줄이 되므로, 접힌 줄 수로 세어 쪽을 나눔
-    const cpl = Math.floor((PAGE_W - 120) / (size * 0.95));
-    let pi = 0, used = 0, buf = [];
-    const flush = () => {
-      if (!buf.length) return;
-      if (!pages[pi]) pages.push({ ...blankPage('blank'), h: pages[0].h });
-      pages[pi].texts.push({ id: uid(), x: 60, y: 60, text: buf.join('\n'), size, color: '#111827', w: PAGE_W - 120 });
-      pi++; used = 0; buf = [];
-    };
-    for (const ln of text.split('\n')) {
-      const need = Math.max(1, Math.ceil(ln.length / cpl));
-      if (used + need > perPage) flush();
-      buf.push(ln); used += need;
-    }
-    flush();
-  }
+  fillText(pages, sdocText(note));
   return pages;
 }
 
@@ -599,6 +721,7 @@ async function openNote(id) {
 async function closeNote() {
   if (!E.note) return;
   HW.link = null;
+  readerClose();
   document.activeElement && document.activeElement.blur && document.activeElement.blur();
   await flushSave();
   pageObserver.disconnect();
@@ -718,6 +841,7 @@ onTap($('tools'), (e) => {
     return;
   }
   if (b.id === 'hwpEdit') { startHwpEdit(E.note); return; }
+  if (b.id === 'readBtn') { if ($('readBar').hidden) readerOpen(); else readerClose(); return; }
   if (b.dataset.tool) setTool(b.dataset.tool);
 });
 onTap($('penBar'), (e) => {
@@ -1191,7 +1315,7 @@ async function applyHwpEdit(n, bytes, fmt) {
     const oldBg = [];
     fresh.forEach((np, i) => {
       const op = old[i];
-      if (op) { if (op.bg.blob) oldBg.push(op.bg.blob); pages.push({ ...op, w: np.w, h: np.h, bg: np.bg }); }
+      if (op) { if (op.bg.blob) oldBg.push(op.bg.blob); pages.push({ ...op, w: np.w, h: np.h, bg: np.bg, say: np.say }); }
       else pages.push(np);
     });
     let kept = 0;
@@ -1226,6 +1350,159 @@ async function saveHwp(n) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast(`저장했어요: ${name}`);
 }
+
+// ---------- 소리로 읽기 (기호 건너뛰기) ----------
+// 화살표·글머리표·네모·별·이모지 같은 기호는 "오른쪽 화살표"처럼 읽지 않고 잠깐 쉬었다가 다음 글을 읽음
+const RD = { playing: false, page: 0, rate: 1, skip: true, token: 0, run: 0, waits: new Map() };
+try { RD.skip = localStorage.getItem('moa.readSkip') !== '0'; RD.rate = +localStorage.getItem('moa.readRate') || 1; } catch { /* 처음 */ }
+const RATES = [0.8, 1, 1.2, 1.5];
+const LONG = '\u0001', SHORT = '\u0002'; // 쉼표 표시: 길게(화살표) / 짧게(그 밖의 기호·줄 바꿈)
+const ARROWS = /-{1,2}>|={1,2}>|<-{1,2}|<={1,2}(?!\s*\d)|[\u2190-\u21ff\u27f0-\u27ff\u2900-\u297f\u2b00-\u2b2f\u2b60-\u2bff\u2794-\u27bf\u25b6\u25c0\u25ba\u25c4\u25b7\u25c1\u25b2\u25bc\u25b3\u25bd\u2023\u276f\u276e\u00bb\u00ab]/g;
+const SYMBOLS = /[\u2500-\u257f\u2580-\u259f\u25a0-\u25ff\u2600-\u27bf\u2b50\u2b55\u3008-\u3011\u3014-\u301b\u203b\u2022\u2219\u2043\u3161\u318d\u30fb\uff65#*_|\\^`\u00a7\u00b6\u2020\u2021\u2605\u2606\u2713-\u2718]|\p{Extended_Pictographic}|[\ufe0e\ufe0f\u200d\u20e3]/gu;
+/** 읽을 글 → [{t: 글} | {p: 쉬는 ms}] */
+function speechParts(text, skip) {
+  let x = String(text || '').replace(/\r/g, '');
+  if (skip) {
+    x = x.replace(ARROWS, LONG).replace(SYMBOLS, SHORT)
+      .replace(/[\u00b7\u2027\u30fb]/g, SHORT)                 // 가운뎃점(·)
+      .replace(/[\u2014\u2013\u2015\u2212](?!\s*\d)/g, SHORT)  // 줄표(—)
+      .replace(/(^|[^\d])[~\/](?!\d)/g, `$1${SHORT}`)          // 숫자 사이가 아닌 ~ /
+      .replace(/(^|\s)[-=+]+(?=\s|$)/gm, `$1${SHORT}`);         // 홀로 선 - = +
+  }
+  const parts = [];
+  const pause = (ms) => { const l = parts[parts.length - 1]; if (!parts.length) return; if (l.p != null) l.p = Math.max(l.p, ms); else parts.push({ p: ms }); };
+  const say = (t) => {
+    t = t.replace(/\s+/g, ' ').trim();
+    if (!/[\p{L}\p{N}]/u.test(t)) return;
+    // 너무 긴 글은 문장·띄어쓰기에서 나눔 (TTS 한 번에 읽는 길이 제한)
+    while (t.length > 900) { let k = Math.max(t.lastIndexOf('. ', 900), t.lastIndexOf(' ', 900)); if (k < 200) k = 900; parts.push({ t: t.slice(0, k + 1) }); t = t.slice(k + 1).trim(); }
+    if (t) parts.push({ t });
+  };
+  for (const line of x.split('\n')) {
+    for (const piece of line.split(/([\u0001\u0002]+)/)) {
+      if (!piece) continue;
+      if (piece[0] === LONG || piece[0] === SHORT) pause(piece.includes(LONG) ? 450 : 220);
+      else say(piece);
+    }
+    pause(skip ? 300 : 150); // 줄 바꿈
+  }
+  while (parts.length && parts[parts.length - 1].p != null) parts.pop();
+  return parts;
+}
+/** 쪽에서 읽을 글: 가져온 문서의 글 + 글자 도구로 쓴 글(위에서 아래로) */
+function pageSpeech(pg) {
+  const boxes = [...(pg.texts || [])].sort((a, b) => a.y - b.y || a.x - b.x).map((t) => t.text);
+  return [pg.say || '', ...boxes].filter((t) => t && t.trim()).join('\n');
+}
+/** 이 기능 전에 가져온 HWP 노트: 원본이 있으면 지금 읽을 글을 만들어 둠 */
+async function ensureSay(n) {
+  if (n.kind !== 'hwp' || !n.orig || n.pages.some((p) => p.say != null)) return;
+  const blob = (await dbGet('blobs', n.orig.blob))?.blob;
+  if (!blob) return;
+  busy(true, '읽을 글을 찾는 중…');
+  try {
+    const m = await loadRhwp();
+    const doc = new m.HwpDocument(new Uint8Array(await blob.arrayBuffer()));
+    const cnt = doc.pageCount();
+    for (let i = 0; i < Math.min(cnt, n.pages.length); i++) { try { n.pages[i].say = svgText(doc.renderPageSvg(i)); } catch { n.pages[i].say = ''; } }
+    try { doc.free(); } catch { /* 무시 */ }
+    await saveNote(n);
+  } catch { /* 못 만들면 글자 상자만 읽음 */ } finally { busy(false); }
+}
+/** 덩어리 하나를 읽고 끝나면 true. 멈추면 false */
+function speakParts(parts) {
+  const token = ++RD.token;
+  if (host && host.speak) {
+    return new Promise((res) => { RD.waits.set(token, res); host.speak(JSON.stringify(parts), RD.rate, token); });
+  }
+  const ss = window.speechSynthesis;
+  if (!ss) { toast('이 기기에서는 소리로 읽을 수 없어요'); return Promise.resolve(false); }
+  return (async () => {
+    for (const part of parts) {
+      if (token !== RD.token) return false;
+      if (part.p != null) { await new Promise((r) => setTimeout(r, part.p / RD.rate)); continue; }
+      const ok = await new Promise((r) => {
+        const u = new SpeechSynthesisUtterance(part.t);
+        u.lang = 'ko-KR'; u.rate = RD.rate;
+        u.onend = () => r(true); u.onerror = () => r(false);
+        ss.speak(u);
+      });
+      if (!ok) return false;
+    }
+    return token === RD.token;
+  })();
+}
+function readerStop() {
+  RD.playing = false; RD.token++;
+  for (const r of RD.waits.values()) r(false);
+  RD.waits.clear();
+  if (host && host.stopSpeak) host.stopSpeak(); else if (window.speechSynthesis) speechSynthesis.cancel();
+  for (const pe of E.els) pe.el.classList.remove('reading');
+  readerUI();
+}
+async function readerPlay(from) {
+  if (!E.note) return;
+  readerStop();
+  await ensureSay(E.note);
+  const n = E.note;
+  if (!n.pages.some((p) => pageSpeech(p).trim())) {
+    toast(n.kind === 'pdf' || n.kind === 'image' ? '읽을 글이 없어요 · 글이 그림으로만 된 문서이거나, 이 기능 전에 가져온 PDF 예요(다시 가져오면 읽을 수 있어요)' : '읽을 글이 없어요', 5000);
+    return;
+  }
+  const run = ++RD.run; // 새로 읽기 시작하면 이전 읽기는 멈춤
+  RD.playing = true; readerUI();
+  for (let i = from; i < n.pages.length; i++) {
+    if (!RD.playing || RD.run !== run || E.note !== n) return;
+    RD.page = i;
+    const parts = speechParts(pageSpeech(n.pages[i]), RD.skip);
+    if (!parts.length) continue;
+    E.els.forEach((pe, k) => pe.el.classList.toggle('reading', k === i));
+    E.els[i]?.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    readerUI();
+    const ok = await speakParts(parts);
+    if (!ok || RD.run !== run) return;
+  }
+  if (RD.playing && RD.run === run) { readerStop(); toast('끝까지 읽었어요'); }
+}
+function readerUI() {
+  const bar = $('readBar');
+  if (bar.hidden) return;
+  bar.querySelector('[data-r="play"]').textContent = RD.playing ? '⏸ 멈춤' : '▶ 읽기';
+  bar.querySelector('[data-r="rate"]').textContent = `속도 ${RD.rate}배`;
+  const sk = bar.querySelector('[data-r="skip"]');
+  sk.setAttribute('aria-pressed', String(RD.skip));
+  sk.textContent = RD.skip ? '✓ 기호 건너뛰기' : '기호 건너뛰기';
+  bar.querySelector('.rinfo').textContent = E.note ? `${RD.page + 1} / ${E.note.pages.length}쪽` : '';
+}
+function readerOpen() {
+  $('readBar').hidden = false;
+  $('readBtn').setAttribute('aria-pressed', 'true');
+  RD.page = currentPageIndex();
+  readerUI();
+}
+function readerClose() {
+  readerStop();
+  $('readBar').hidden = true;
+  $('readBtn').setAttribute('aria-pressed', 'false');
+}
+onTap($('readBar'), (e) => {
+  const b = e.target.closest('[data-r]');
+  if (!b || !E.note) return;
+  switch (b.dataset.r) {
+    case 'play': if (RD.playing) readerStop(); else readerPlay(RD.page = currentPageIndex()); break;
+    case 'prev': { const i = Math.max(0, (RD.playing ? RD.page : currentPageIndex()) - 1); RD.page = i; if (RD.playing) readerPlay(i); else { E.els[i]?.el.scrollIntoView({ block: 'start' }); readerUI(); } break; }
+    case 'next': { const i = Math.min(E.note.pages.length - 1, (RD.playing ? RD.page : currentPageIndex()) + 1); RD.page = i; if (RD.playing) readerPlay(i); else { E.els[i]?.el.scrollIntoView({ block: 'start' }); readerUI(); } break; }
+    case 'rate': RD.rate = RATES[(RATES.indexOf(RD.rate) + 1) % RATES.length]; try { localStorage.setItem('moa.readRate', String(RD.rate)); } catch { /* 무시 */ } readerUI(); if (RD.playing) readerPlay(RD.page); break;
+    case 'skip':
+      RD.skip = !RD.skip;
+      try { localStorage.setItem('moa.readSkip', RD.skip ? '1' : '0'); } catch { /* 무시 */ }
+      readerUI();
+      toast(RD.skip ? '화살표·특수문자는 읽지 않고 잠깐 쉬어요' : '기호도 그대로 읽어요');
+      if (RD.playing) readerPlay(RD.page);
+      break;
+    default:
+  }
+});
 
 // ---------- 앱 정보 ----------
 $('infoBtn').onclick = () => { $('docText').hidden = true; $('infoSheet').hidden = false; };
@@ -1268,9 +1545,17 @@ window.moaApp = {
     if (ok) toast(`저장했어요: ${nameOrMsg}`);
     else if (nameOrMsg) toast(`저장하지 못했어요: ${nameOrMsg}`, 4000);
   },
+  /** 안드로이드 TTS 가 한 덩어리를 다 읽었을 때 / 못 읽었을 때 */
+  onSpeakDone(token) { const r = RD.waits.get(token); if (r) { RD.waits.delete(token); r(true); } },
+  onSpeakError(token, msg) {
+    const r = RD.waits.get(token); if (r) { RD.waits.delete(token); r(false); }
+    readerStop();
+    toast(msg || '소리로 읽지 못했어요. 설정 → 일반 → 글자 읽어주기(TTS)에서 한국어 음성을 받아 주세요', 6000);
+  },
   /** 뒤로가기: 열린 창 → 편집 화면 → 앱 닫기 */
   handleBack() {
     if (HW.frame) { const app = HW.frame.contentWindow.hwpApp; if (app && app.ready) app.handleBack(); else closeHwpEditor(); return; }
+    if (!$('readBar').hidden) { readerClose(); return; }
     for (const id of ['askSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
     if (E.note) { closeNote(); return; }
     if (H.query) { $('search').value = ''; H.query = ''; renderGrid(); return; }
