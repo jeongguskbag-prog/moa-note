@@ -3,6 +3,13 @@
 
     <!-- 권한 없음: 파일은 시스템 파일 선택기로만 가져오고 저장. 인터넷 권한도 없음 (노트는 휴대폰 안에만) -->
 
+    <!-- 소리로 읽기: 기기의 TTS 엔진을 찾을 수 있게 (Android 11+) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"

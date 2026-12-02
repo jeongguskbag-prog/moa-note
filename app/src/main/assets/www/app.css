@@ -114,3 +114,12 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 
 /* HWP 원본 글자 고치기: HWP 편집기를 화면 전체에 띄움 */
 #hwpFrame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); z-index: 30; }
+
+/* 소리로 읽기 */
+#readBar { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--card); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+#readBar::-webkit-scrollbar { display: none; }
+#readBar button { flex: none; height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid var(--line); background: var(--card); font-size: 14px; white-space: nowrap; }
+#readBar .rmain { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 700; }
+#readBar .rtoggle[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
+#readBar .rinfo { flex: none; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.page.reading { box-shadow: 0 0 0 3px var(--brand-2), 0 1px 4px rgba(0,0,0,.25); }
