@@ -45,3 +45,5 @@ else
   echo "$PDFJS_VERSION" > "$WWW/pdfjs/VERSION"
   echo "pdf.js $PDFJS_VERSION -> $WWW/pdfjs"
 fi
+# 크롬으로 만든 PDF 의 줄무늬 음영이 형광 분홍으로 보이는 것을 고침 (scripts/patch-pdfjs.js, 이미 고쳤으면 그대로)
+node "$ROOT/scripts/patch-pdfjs.js" "$WWW/pdfjs"
