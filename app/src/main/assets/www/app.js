@@ -233,14 +233,52 @@ function detectKind(bytes, name, mime) {
 }
 
 /** 파일 하나를 새 노트로 가져옴. 성공하면 노트, 아니면 null */
+/** 뒤에서 이어 그리는 PDF 가져오기: 앞 파일이 다 끝나야 다음 파일을 시작 */
+const IMPORT = {
+  tail: Promise.resolve(), note: null,
+  progress(i, total) { toast(`나머지 쪽을 그리는 중… ${i} / ${total}`, 60000); },
+  /** 그려진 쪽 그림을 노트(와 되돌리기 기록 속 같은 쪽)에 채우고, 보이는 쪽이면 다시 그림 */
+  fill(id, bg, say, h) {
+    const n = this.note;
+    if (!n || !H.notes.some((x) => x.id === n.id)) return; // 가져오는 중에 노트를 지웠으면 그만
+    const patch = (pg) => { if (pg && pg.id === id && pg.bg.loading) { pg.bg = { ...bg }; pg.h = h; if (say != null) pg.say = say; } };
+    n.pages.forEach(patch);
+    if (E.note === n) {
+      for (const st of [E.undo, E.redo]) for (const e of st) { patch(e.page); (e.pages || []).forEach(patch); }
+      const i = n.pages.findIndex((p) => p.id === id);
+      if (i >= 0 && E.els[i]) { E.els[i].el.style.height = `${h * E.scale}px`; if (E.els[i].drawn) drawPageEl(i); }
+    }
+    saveNote(n);
+  },
+};
 async function importBytes(bytes, name, mime) {
+  await IMPORT.tail; // 앞에서 가져오던 PDF 가 아직 그리는 중이면 기다림
   const kind = detectKind(bytes, name, mime);
   const title = (name || '문서').replace(/\.[^.]+$/, '');
   if (!kind) { toast(`가져올 수 없는 파일이에요: ${name}`, 4000); return null; }
   busy(true, `${name} 가져오는 중…`);
   try {
     let pages;
-    if (kind === 'pdf') pages = await pdfPages(bytes, name);
+    if (kind === 'pdf') {
+      // 첫 쪽만 그리면 바로 노트를 만들어 돌려줌. 나머지 쪽은 뒤에서 그려 채움
+      let resolveFirst;
+      const firstReady = new Promise((r) => { resolveFirst = r; });
+      const all = pdfPages(bytes, name, async (slots) => {
+        const n = await createNote('blank', { title, kind, pages: slots, source: name, orig: null });
+        await saveNote(n, true);
+        IMPORT.note = n;
+        busy(false);
+        resolveFirst(n);
+      });
+      IMPORT.tail = all.then(async () => {
+        const n = IMPORT.note;
+        if (n) { await saveNote(n, true); if (E.note === n) for (let i = 0; i < n.pages.length; i++) if (E.els[i]?.drawn) drawPageEl(i); }
+        toast(`${n ? n.pages.length : ''}쪽을 모두 가져왔어요 · 펜으로 써 보세요`);
+      }).catch((e) => toast(`나머지 쪽을 가져오지 못했어요: ${String(e.message || e)}`, 5000)).finally(() => { IMPORT.note = null; });
+      const n = await Promise.race([firstReady, all.then(() => null)]);
+      if (n) { if (n.pages.length > 1) IMPORT.progress(2, n.pages.length); else toast('1쪽을 가져왔어요 · 펜으로 써 보세요'); return n; }
+      pages = await all;
+    }
     else if (kind === 'hwp') pages = await hwpPages(bytes, name);
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
     else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
@@ -271,12 +309,14 @@ async function pageFromCanvas(c, wPage) {
   return { id: uid(), w, h: Math.round(w * c.height / c.width), bg: { t: 'img', blob: id }, strokes: [], texts: [] };
 }
 
-let pdfjs = null;
+let pdfjs = null, pdfWorker = null;
+/** pdf.js 와 일꾼(worker)을 한 번만 띄워 두고 계속 씀 (휴대폰에서 일꾼을 매번 새로 띄우면 1MB 스크립트를 다시 읽느라 느림) */
 async function loadPdfJs() {
   if (!pdfjs) {
     pdfjs = await import('./pdfjs/pdf.min.js');
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('./pdfjs/pdf.worker.min.js', import.meta.url).href;
   }
+  if (!pdfWorker || pdfWorker.destroyed) pdfWorker = new pdfjs.PDFWorker({ name: 'moa-pdf' });
   return pdfjs;
 }
 // ---------- 소리로 읽을 글 (가져올 때 쪽마다 page.say 에 저장) ----------
@@ -316,16 +356,32 @@ function svgText(svg) {
   }).filter(Boolean).join('\n');
 }
 
-async function pdfPages(bytes, name) {
+/**
+ * PDF → 쪽들. onFirst 가 있으면 첫 쪽을 그리자마자 (모든 쪽 자리를 만든 채) 부르고, 나머지 쪽은 뒤에서 그려 채움.
+ * 돌려주는 값: 모든 쪽이 다 그려진 뒤의 쪽 목록
+ */
+async function pdfPages(bytes, name, onFirst) {
   const lib = await loadPdfJs();
   const doc = await lib.getDocument({
     data: bytes, cMapUrl: new URL('./pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
     standardFontDataUrl: new URL('./pdfjs/standard_fonts/', import.meta.url).href, isEvalSupported: false,
+    worker: pdfWorker,
   }).promise;
-  const pages = [];
   try {
-    for (let i = 1; i <= doc.numPages; i++) {
-      busy(true, `${name} 가져오는 중… ${i} / ${doc.numPages}`);
+    const n = doc.numPages;
+    // 모든 쪽 자리 (크기만) 먼저: 쪽 수·크기는 금방 알 수 있음
+    const slots = [];
+    for (let i = 1; i <= n; i++) {
+      const v1 = (await doc.getPage(i)).getViewport({ scale: 1 });
+      slots.push({ id: uid(), w: PAGE_W, h: Math.round(PAGE_W * v1.height / v1.width), bg: { t: 'blank', loading: true }, strokes: [], texts: [] });
+    }
+    const jobs = [];
+    let first = true;
+    // 쪽 그림을 JPEG 로 바꿔 저장하는 동안 다음 쪽을 미리 그림 (한꺼번에 2쪽까지)
+    for (let i = 1; i <= n; i++) {
+      if (jobs.length >= 2) await jobs[jobs.length - 2];
+      if (first || !onFirst) busy(true, `${name} 가져오는 중… ${i} / ${n}`);
+      else IMPORT.progress(i, n);
       const pg = await doc.getPage(i);
       const v1 = pg.getViewport({ scale: 1 });
       const vp = pg.getViewport({ scale: BG_W / v1.width });
@@ -334,13 +390,21 @@ async function pdfPages(bytes, name) {
       const g = c.getContext('2d');
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
       await pg.render({ canvasContext: g, viewport: vp }).promise;
-      const page = await pageFromCanvas(c);
-      try { page.say = pdfPageText(await pg.getTextContent()); } catch { /* 글이 없는 그림 PDF */ }
-      pages.push(page);
+      let say = null;
+      try { say = pdfPageText(await pg.getTextContent()); } catch { /* 글이 없는 그림 PDF */ }
       pg.cleanup();
+      const slot = slots[i - 1];
+      const job = pageFromCanvas(c).then((made) => {
+        c.width = c.height = 0;
+        IMPORT.fill(slot.id, made.bg, say, made.h);
+        slot.bg = made.bg; slot.h = made.h; if (say != null) slot.say = say;
+      });
+      jobs.push(job);
+      if (first && onFirst) { await job; first = false; await onFirst(slots); }
     }
+    await Promise.all(jobs);
+    return slots;
   } finally { doc.destroy(); }
-  return pages;
 }
 
 let rhwp = null;
@@ -783,6 +847,10 @@ async function drawPageEl(i) {
     const img = await blobImage(pg.bg.blob);
     if (img && E.els[i] === pe) g.drawImage(img, 0, 0, pg.w, pg.h);
   } else drawTemplate(g, pg.bg.t, pg.w, pg.h);
+  if (pg.bg.loading) { // PDF 의 이 쪽은 아직 그리는 중
+    g.fillStyle = '#9ca3af'; g.font = '22px sans-serif'; g.textAlign = 'center';
+    g.fillText('쪽을 그리는 중…', pg.w / 2, pg.h / 2);
+  }
   redrawInk(i);
   pe.drawn = true;
 }
@@ -1570,4 +1638,6 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && E.n
   try { await loadHome(); } catch (e) { toast(`노트를 불러오지 못했어요: ${String(e.message || e)}`, 6000); }
   window.moaApp.ready = true;
   if (host && host.onReady) host.onReady();
+  // 첫 PDF 를 빨리 열도록, 앱이 한가할 때 PDF 엔진을 미리 띄워 둠
+  setTimeout(() => loadPdfJs().catch(() => { /* 나중에 다시 */ }), 1200);
 })();
