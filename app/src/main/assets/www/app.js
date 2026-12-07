@@ -362,11 +362,23 @@ function svgText(svg) {
  */
 async function pdfPages(bytes, name, onFirst) {
   const lib = await loadPdfJs();
-  const doc = await lib.getDocument({
+  const task = lib.getDocument({
     data: bytes, cMapUrl: new URL('./pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
     standardFontDataUrl: new URL('./pdfjs/standard_fonts/', import.meta.url).href, isEvalSupported: false,
     worker: pdfWorker,
-  }).promise;
+  });
+  // 열기 암호가 걸린 PDF: 물어봄 (틀리면 다시). 암호는 어디에도 저장하지 않음
+  let canceled = false;
+  task.onPassword = async (update, reason) => {
+    busy(false);
+    const wrong = reason === lib.PasswordResponses.INCORRECT_PASSWORD;
+    const pw = await ask({ title: wrong ? '암호가 맞지 않아요. 다시 넣어 주세요.' : `🔒 ${name} 은(는) 열기 암호가 있어요. 암호를 넣어 주세요.`, secret: true });
+    if (pw == null) { canceled = true; task.destroy(); return; }
+    busy(true, `${name} 가져오는 중…`);
+    update(pw);
+  };
+  let doc;
+  try { doc = await task.promise; } catch (e) { if (canceled) throw new Error('암호를 넣지 않아 가져오지 않았어요'); throw e; }
   try {
     const n = doc.numPages;
     // 모든 쪽 자리 (크기만) 먼저: 쪽 수·크기는 금방 알 수 있음
@@ -1243,11 +1255,12 @@ onTap($('noteMenu'), async (e) => {
 });
 
 /** 묻는 창: 글자 입력(value), 목록에서 고르기(list), 예/아니오(confirm). 취소하면 null */
-function ask({ title, value = '', list = null, confirm = false }) {
+function ask({ title, value = '', list = null, confirm = false, secret = false }) {
   return new Promise((resolve) => {
     const sheet = $('askSheet'), input = $('askInput'), lb = $('askList');
     $('askTitle').textContent = title;
     input.hidden = !!list || confirm; input.value = value;
+    input.type = secret ? 'password' : 'text';
     lb.innerHTML = list ? list.map((f) => `<button data-v="${esc(f.id)}" class="${f.id === value ? 'on' : ''}">${esc(f.name)}</button>`).join('') : '';
     let chosen = value;
     sheet.hidden = false;
