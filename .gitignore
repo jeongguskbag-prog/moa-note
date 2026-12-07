@@ -10,3 +10,4 @@ local.properties
 # 엔진(HWP 26MB, PDF 10MB)은 빌드할 때 scripts/fetch-engines.sh 로 받음
 app/src/main/assets/www/engine/
 app/src/main/assets/www/pdfjs/
+app/src/main/assets/www/qpdf/

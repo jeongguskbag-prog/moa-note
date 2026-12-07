@@ -266,6 +266,13 @@ async function importBytes(bytes, name, mime) {
       const all = pdfPages(bytes, name, async (slots) => {
         const n = await createNote('blank', { title, kind, pages: slots, source: name, orig: null });
         await saveNote(n, true);
+        // 암호를 넣고 가져온 PDF: 암호 없는 사본을 만들어 노트에 함께 보관 (암호 자체는 저장하지 않음)
+        const pw = pdfPages.lastPassword;
+        pdfPages.lastPassword = null;
+        if (pw != null) unlockPdf(bytes, pw).then(async (blob) => {
+          n.unlocked = { blob: await putBlob(blob), name: `${title}_암호없음.pdf` };
+          await saveNote(n);
+        }).catch((e) => toast(`암호 없는 사본을 만들지 못했어요: ${String(e.message || e)}`, 5000));
         IMPORT.note = n;
         busy(false);
         resolveFirst(n);
@@ -363,18 +370,20 @@ function svgText(svg) {
 async function pdfPages(bytes, name, onFirst) {
   const lib = await loadPdfJs();
   const task = lib.getDocument({
-    data: bytes, cMapUrl: new URL('./pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
+    data: bytes.slice(), // pdf.js 가 넘겨받은 버퍼를 비워 버리므로 사본을 줌 (원본은 암호 없는 사본 만들기에 씀) cMapUrl: new URL('./pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
     standardFontDataUrl: new URL('./pdfjs/standard_fonts/', import.meta.url).href, isEvalSupported: false,
     worker: pdfWorker,
   });
   // 열기 암호가 걸린 PDF: 물어봄 (틀리면 다시). 암호는 어디에도 저장하지 않음
   let canceled = false;
+  pdfPages.lastPassword = null;
   task.onPassword = async (update, reason) => {
     busy(false);
     const wrong = reason === lib.PasswordResponses.INCORRECT_PASSWORD;
     const pw = await ask({ title: wrong ? '암호가 맞지 않아요. 다시 넣어 주세요.' : `🔒 ${name} 은(는) 열기 암호가 있어요. 암호를 넣어 주세요.`, secret: true });
     if (pw == null) { canceled = true; task.destroy(); return; }
     busy(true, `${name} 가져오는 중…`);
+    pdfPages.lastPassword = pw;
     update(pw);
   };
   let doc;
@@ -1207,6 +1216,7 @@ function openNoteMenu(n) {
   menuNote = n;
   $('noteMenuTitle').textContent = n.title || '노트';
   for (const b of $('noteMenu').querySelectorAll('.hwpOnly')) b.hidden = !n.orig;
+  for (const b of $('noteMenu').querySelectorAll('.unlockedOnly')) b.hidden = !n.unlocked;
   $('noteMenu').hidden = false;
 }
 onTap($('noteMenuBtn'), async () => { await flushSave(); openNoteMenu(E.note); });
@@ -1220,6 +1230,7 @@ onTap($('noteMenu'), async (e) => {
   switch (b.dataset.c) {
     case 'editHwp': openHwpEditor(n); break;
     case 'saveHwp': saveHwp(n); break;
+    case 'saveUnlocked': saveUnlocked(n); break;
     case 'share': exportPdf(n, 'share'); break;
     case 'savePdf': exportPdf(n, 'save'); break;
     case 'addPage': addPage(); break;
@@ -1243,6 +1254,7 @@ onTap($('noteMenu'), async (e) => {
       for (const p of n.pages) if (p.bg.blob) await dbDel('blobs', p.bg.blob);
       if (n.thumb) await dbDel('blobs', n.thumb);
       if (n.orig) await dbDel('blobs', n.orig.blob);
+      if (n.unlocked) await dbDel('blobs', n.unlocked.blob);
       await dbDel('notes', n.id);
       H.notes = H.notes.filter((x) => x.id !== n.id);
       if (E.note && E.note.id === n.id) { E.note = null; E.saveTimer && clearTimeout(E.saveTimer); E.saveTimer = 0; await closeNote(); }
@@ -1416,6 +1428,38 @@ async function applyHwpEdit(n, bytes, fmt) {
     toast(`반영하지 못했어요: ${String(e.message || e)}`, 5000);
   } finally { busy(false); }
 }
+// ---------- 암호 없는 PDF 사본 (QPDF WebAssembly, 휴대폰 안에서만) ----------
+// 사용자가 넣어 맞힌 열기 암호로만 동작. 암호를 모르는 문서의 암호를 푸는 기능이 아님
+let qpdfLoad = null;
+async function unlockPdf(bytes, password) {
+  if (!qpdfLoad) qpdfLoad = new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = new URL('./qpdf/qpdf.js', import.meta.url).href; sc.onload = res; sc.onerror = () => rej(new Error('qpdf'));
+    document.head.appendChild(sc);
+  });
+  await qpdfLoad;
+  const errs = [];
+  const q = await window.Module({ locateFile: () => new URL('./qpdf/qpdf.wasm', import.meta.url).href, noInitialRun: true, print: () => {}, printErr: (m) => errs.push(m) });
+  q.FS.writeFile('/in.pdf', bytes);
+  let rc;
+  try { rc = q.callMain([`--password=${password}`, '--decrypt', '/in.pdf', '/out.pdf']); } catch (e) { rc = e && e.status != null ? e.status : 2; }
+  if (rc !== 0 && rc !== 3) throw new Error(errs.join(' ').slice(0, 160) || `qpdf ${rc}`); // 3 = 경고만 있음
+  return new Blob([q.FS.readFile('/out.pdf')], { type: 'application/pdf' });
+}
+async function saveUnlocked(n) {
+  if (!n || !n.unlocked) return;
+  const blob = (await dbGet('blobs', n.unlocked.blob))?.blob;
+  if (!blob) { toast('암호 없는 사본을 찾지 못했어요', 4000); return; }
+  const name = n.unlocked.name;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (host) { savingPdf = true; host.saveFile(bytesToBase64(bytes), name, 'application/pdf'); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast(`저장했어요: ${name}`);
+}
+
 async function saveHwp(n) {
   if (!n || !n.orig) return;
   if (HW.applying) await HW.applying;
