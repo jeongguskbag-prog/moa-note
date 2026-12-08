@@ -45,5 +45,20 @@ else
   echo "$PDFJS_VERSION" > "$WWW/pdfjs/VERSION"
   echo "pdf.js $PDFJS_VERSION -> $WWW/pdfjs"
 fi
+# 암호 걸린 PDF 를 (암호를 아는 사람이) 암호 없는 사본으로: QPDF WebAssembly (QPDF Apache-2.0, 포장 ISC) → assets/www/qpdf/
+QPDF_VERSION="0.3.1"
+QPDF_INTEGRITY="sha512-pN6wK7JSq66dtmFpncxPAvuOrILm+sdrm1SI8ZKMCl3TSKKHQeCXoes4p8gXNez8dpEhZ0st+qeN4tLbeCm3kw=="
+if [ -f "$WWW/qpdf/qpdf.wasm" ] && [ "$(cat "$WWW/qpdf/VERSION" 2>/dev/null)" = "$QPDF_VERSION" ]; then
+  echo "qpdf-wasm $QPDF_VERSION already in place"
+else
+  src="$(fetch @neslinesli93/qpdf-wasm "$QPDF_VERSION" "$QPDF_INTEGRITY")"
+  rm -rf "$WWW/qpdf" && mkdir -p "$WWW/qpdf"
+  cp "$src/dist/qpdf.js" "$src/dist/qpdf.wasm" "$WWW/qpdf/"
+  cp "$src/LICENSE" "$WWW/qpdf/LICENSE"
+  cp "$ROOT/scripts/qpdf-NOTICE.txt" "$WWW/qpdf/NOTICE.txt"
+  echo "$QPDF_VERSION" > "$WWW/qpdf/VERSION"
+  echo "qpdf-wasm $QPDF_VERSION -> $WWW/qpdf"
+fi
+
 # 크롬으로 만든 PDF 의 줄무늬 음영이 형광 분홍으로 보이는 것을 고침 (scripts/patch-pdfjs.js, 이미 고쳤으면 그대로)
 node "$ROOT/scripts/patch-pdfjs.js" "$WWW/pdfjs"
