@@ -197,8 +197,14 @@ function smooth(p) {
   }
   return out;
 }
-function build(doc) {
+// 입체라서 그리지 못하는 것 (덩어리·곡면·그물). 내용이 비공개 형식이거나 평면 그림으로 옮길 수 없음
+const SOLID3D = /^(3DSOLID|BODY|MESH|SURFACE|(EXTRUDED|LOFTED|REVOLVED|SWEPT|PLANE|NURB)SURFACE)$/;
+/** solid.hidden: 빠진 입체 수, solid.flat: 위에서 본 모양으로 납작하게 그린 입체 수 */
+function build(doc, solid = { hidden: 0, flat: 0 }) {
   const prims = [];
+  // 기울어진 선·면인지 (높이 차이가 길이의 1% 를 넘음). 평면 도면에 섞인 아주 작은 높이 값은 세지 않음
+  const tilted = (ps) => ps.some((q) => { const [a] = ps, dz = Math.abs(q[2] - a[2]); return dz > 1e-9 && dz > 0.01 * Math.hypot(q[0] - a[0], q[1] - a[1], dz); });
+  const pts3 = (g, n) => Array.from({ length: n }, (_, k) => [num(g, 10 + k), num(g, 20 + k), num(g, 30 + k)]);
   const ltscale = parseFloat((doc.header.$LTSCALE || {})[40] || '1') || 1;
   const layerOf = (name) => doc.layers[(name || '0').toUpperCase()];
   // 색 정하기: 엔티티 → BYLAYER(256) → BYBLOCK(0)
@@ -240,7 +246,8 @@ function build(doc) {
         if (i + 1 < list.length && list[i + 1].type === 'SEQEND') i++;
         const st = style(g, ctx); if (!st) continue;
         const fl = num(g, 70);
-        if (fl & 16 || fl & 64) continue; // 3D 메시·다면 메시는 건너뜀
+        if (fl & 16 || fl & 64) { solid.hidden++; continue; } // 3D 메시·다면 메시는 건너뜀
+        if (fl & 8 && tilted(verts.map((v) => pts3(v, 1)[0]))) solid.flat++;
         const vs = verts.filter((v) => !(num(v, 70) & 16)).map((v) => [num(v, 10), num(v, 20), num(v, 42)]);
         drawPoly(vs, !!(fl & 1), st, fl & 8 ? m : mul(m, ocs(g)));
         continue;
@@ -275,6 +282,8 @@ function build(doc) {
       const st = style(g, ctx);
       if (!st) continue;
       const M = mul(m, ocs(g));
+      if (SOLID3D.test(e.type)) { solid.hidden++; continue; }
+      if ((e.type === 'LINE' && tilted(pts3(g, 2))) || (e.type === '3DFACE' && tilted(pts3(g, 4)))) solid.flat++;
       switch (e.type) {
         case 'LINE': line([[num(g, 10), num(g, 20)], [num(g, 11), num(g, 21)]], st, m); break;
         case 'LWPOLYLINE': {
@@ -473,13 +482,14 @@ export function dxfToCanvas(bytes, maxPx = 3600) {
   const head = new TextDecoder('latin1').decode(bytes.subarray(0, 22));
   if (head.startsWith('AutoCAD Binary DXF')) throw new Error('이진(Binary) DXF 는 아직 못 읽어요. 캐드에서 "DXF(ASCII)"로 저장해 주세요');
   const doc = parse(decodeDxf(bytes));
-  const prims = build(doc);
+  const solid = { hidden: 0, flat: 0 }, prims = build(doc, solid);
   const ext = extents(prims);
   if (!ext) {
+    if (solid.hidden) throw new Error('입체(3D)로만 그린 도면이라 보여 줄 수 없어요. 캐드에서 필요한 면을 평면 도면이나 PDF 로 저장해 가져와 주세요');
     const kinds = [...new Set(doc.entities.map((e) => e.type))].slice(0, 5).join(', ');
     throw new Error(kinds ? `도면에 모아노트가 그릴 수 있는 것이 없어요 (들어 있는 것: ${kinds})` : '도면에 그릴 것이 없어요 (모형 공간이 비어 있어요)');
   }
   const texts = prims.filter((p) => p.k === 't').map((p) => p.lines.join(' ')).join('\n');
-  return { canvas: render(prims, ext, maxPx), text: texts, count: prims.length };
+  return { canvas: render(prims, ext, maxPx), text: texts, count: prims.length, solid };
 }
 export const _test = { parse, build, extents, mtextLines, unescapeText, splinePts, bulgePts };
