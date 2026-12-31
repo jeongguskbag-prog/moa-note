@@ -142,7 +142,14 @@ longPress($('folders'), '[data-f]', async (b) => {
 
 $('search').addEventListener('input', () => { H.query = $('search').value.trim().toLowerCase(); renderGrid(); });
 
-const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글', dxf: 'CAD', dwg: 'CAD' };
+const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글', dxf: 'DXF', dwg: 'DWG' };
+/** 목록에 보일 확장자 ('.dwg'). 가져온 파일 이름에서 찾고, 없으면 종류로 짐작. 새로 만든 노트는 '' */
+function extOf(n) {
+  if (!KIND[n.kind]) return '';
+  const m = /\.([a-z0-9]{1,8})$/i.exec(n.source || '');
+  const ext = m ? m[1].toLowerCase() : n.orig ? n.orig.fmt : /^(pdf|dxf|dwg)$/.test(n.kind) ? n.kind : '';
+  return ext && !(n.title || '').toLowerCase().endsWith(`.${ext}`) ? `.${ext}` : '';
+}
 async function renderGrid() {
   const q = H.query;
   const list = H.notes
@@ -152,7 +159,7 @@ async function renderGrid() {
   $('emptyHome').hidden = list.length > 0 || !!q || H.notes.length > 0;
   const grid = $('grid');
   grid.innerHTML = list.map((n) => `<button class="card" data-id="${n.id}"><div class="thumb" data-thumb="${n.thumb || ''}">${KIND[n.kind] ? `<span class="kind">${KIND[n.kind]}</span>` : ''}</div>
-    <div class="name">${esc(n.title || '제목 없음')}</div><div class="date">${fmtDate(n.modified)} · ${n.pages.length}쪽</div></button>`).join('')
+    <div class="name"><span class="nm">${esc(n.title || '제목 없음')}</span><span class="ext">${esc(extOf(n))}</span></div><div class="date">${fmtDate(n.modified)} · ${n.pages.length}쪽</div></button>`).join('')
     || (q ? '<p class="muted" style="grid-column:1/-1;text-align:center">찾는 노트가 없어요</p>' : '');
   for (const t of grid.querySelectorAll('.thumb[data-thumb]')) {
     const id = t.dataset.thumb;
