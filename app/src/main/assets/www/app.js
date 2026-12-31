@@ -1856,7 +1856,7 @@ function dmgQty(d) {
 }
 /** 물량 글자: 둘째 자리까지는 늘, 작은 값은 넷째 자리까지 (0.004). 그보다 작아도 0 으로 보이지 않게 함 */
 function qtyText(v, max = 4) {
-  if (v > 0 && v < 0.5 / 10 ** max) return `${(1 / 10 ** max).toFixed(max)} 미만`;
+  if (v > 0 && v < 0.5 / 10 ** max) return `<${(1 / 10 ** max).toFixed(max)}`;
   const [a, b] = (Math.round(v * 10 ** max + 1e-6) / 10 ** max).toFixed(max).split('.');
   return `${a}.${b.replace(/0+$/, '').padEnd(2, '0')}`;
 }
@@ -2063,9 +2063,9 @@ function dmgOpenList(n) {
   $('dmgBridge').value = f.bridge || n.title || ''; $('dmgWho').value = f.who || myName(); $('dmgDate').value = f.date || today();
   const miss = list.filter((x) => dmgQty(x.d) == null).length;
   $('dmgTable').innerHTML = !list.length ? '<p class="muted">아직 표시한 손상이 없어요</p>'
-    : `<table><tr><th>종류</th><th>건수</th><th>물량 합계</th></tr>${dmgSums(list).map((r) => `<tr><td>${dmgType(r.d).name}</td><td>${r.cnt}</td><td>${qtyText(r.sum)} ${dmgUnit(r.d)}</td></tr>`).join('')}</table>
+    : `<table><tr><th>종류</th><th>건수</th><th>물량 합계</th></tr>${dmgSums(list).map((r) => `<tr><td>${dmgType(r.d).name}</td><td>${r.cnt}</td><td>${esc(qtyText(r.sum))} ${dmgUnit(r.d)}</td></tr>`).join('')}</table>
       ${miss ? `<p class="dmgMiss">크기를 넣지 않은 손상이 ${miss}건 있어요 (합계에서 빠져 있어요)</p>` : ''}
-      <table class="rows"><tr><th>번호</th><th>종류</th><th>부재·위치</th><th>크기</th><th>물량</th></tr>${list.map((x) => `<tr data-key="${esc(x.d.key)}"><td>${x.no}</td><td>${dmgType(x.d).name}${(x.d.ph || []).length ? ` 📷${x.d.ph.length}` : ''}</td><td>${esc(x.d.part || '')}</td><td>${esc(dmgSize(x.d))}${x.d.n > 1 ? ` ×${x.d.n}` : ''}</td><td>${dmgQty(x.d) == null ? '미입력' : `${qtyText(dmgQty(x.d))} ${dmgUnit(x.d)}`}</td></tr>`).join('')}</table>`;
+      <table class="rows"><tr><th>번호</th><th>종류</th><th>부재·위치</th><th>크기</th><th>물량</th></tr>${list.map((x) => `<tr data-key="${esc(x.d.key)}"><td>${x.no}</td><td>${dmgType(x.d).name}${(x.d.ph || []).length ? ` 📷${x.d.ph.length}` : ''}</td><td>${esc(x.d.part || '')}</td><td>${esc(dmgSize(x.d))}${x.d.n > 1 ? ` ×${x.d.n}` : ''}</td><td>${dmgQty(x.d) == null ? '미입력' : `${esc(qtyText(dmgQty(x.d)))} ${dmgUnit(x.d)}`}</td></tr>`).join('')}</table>`;
   for (const b of $('dmgListSheet').querySelectorAll('.needs')) b.disabled = !list.length;
   $('toast').classList.remove('show');
   $('dmgListSheet').hidden = false;
