@@ -366,7 +366,7 @@ function build(doc) {
         for (let q = 0; q < ne && k < C.length; q++) {
           const et = next(72);
           if (et === 1) { const x0 = next(10), y0 = next(20), x1 = next(11), y1 = next(21); ring.push([x0, y0], [x1, y1]); }
-          else if (et === 2) { const cx = next(10), cy = next(20), r = next(40), a0 = next(50), a1 = next(51), ccw = next(73); ring.push(...arcPts(cx, cy, r, a0 * Math.PI / 180 * (ccw ? 1 : -1), a1 * Math.PI / 180 * (ccw ? 1 : -1), true)); }
+          else if (et === 2) { const cx = next(10), cy = next(20), r = next(40), a0 = next(50), a1 = next(51), ccw = next(73); ring.push(...arcPts(cx, cy, r, a0 * Math.PI / 180 * (ccw ? 1 : -1), a1 * Math.PI / 180 * (ccw ? 1 : -1), !!ccw)); }
           else if (et === 3) { const cx = next(10), cy = next(20), mx = next(11), my = next(21), ra = next(40), a0 = next(50), a1 = next(51), ccw = next(73); ring.push(...ellPts(cx, cy, mx, my, ra, a0 * Math.PI / 180, a1 * Math.PI / 180, !!ccw)); }
           else if (et === 4) {
             const deg = next(94); next(73); next(74); const nk = next(95), nc = next(96); const knots = [], ctrl = [];
