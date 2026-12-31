@@ -2185,7 +2185,7 @@ onTap($('dmgListSheet'), async (e) => {
 const C = {
   on: false, mode: '', state: '', self: '', hub: '', peers: [], roster: null,
   noteId: null, shareId: null, has: false, holders: new Set(), pin: '', room: '', addr: '',
-  synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), lastJoin: 0,
+  synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), lastJoin: 0, nth: 0, joinT: 0,
   found: [], timer: 0, from: 'editor', pendingFull: null, joinPin: '',
 };
 const myName = () => { try { return localStorage.getItem('moa.myName') || ''; } catch { return ''; } };
@@ -2211,20 +2211,28 @@ function markSynced(note) {
   C.title = note.title || '';
 }
 // ---- 끊겼다 다시 들어올 때 합치기 ----
-// note.collab = { shareId, had, del }
+// note.collab = { shareId, had, del, own, old }
 //  had: 마지막으로 이어져 있을 때 내 노트에 있던 것 (쪽·획 id, 글자 상자 내용). 지금 없으면 "떨어져 있는 동안 내가 지운 것"
 //  del: 함께 쓰면서 지워진 것의 id. 떨어져 있던 사람이 들고 와도 다시 살아나지 않게
+//  own: 그중 내가 지운 것. 연결이 끊긴 것을 앱이 알기까지 1분쯤 걸리는데, 그 사이 지운 것은 전해지지 않았어도 보낸 것으로 적힘
+//  old: 내가 고친 글자 상자의 고치기 전 내용(짧은 값). 상대가 이 내용을 갖고 있으면 내가 고친 것을 못 받은 것
 const CDEL_MAX = 20000;
 function collabHad(note) {
   const t = {};
   for (const p of note.pages) for (const x of p.texts) t[x.id] = JSON.stringify(x);
   return { p: note.pages.map((p) => p.id), s: note.pages.flatMap((p) => p.strokes.map((x) => x.id).filter(Boolean)), t };
 }
-function collabRemember(note, gone = [], back = []) {
-  const c = note.collab || { shareId: C.shareId }, del = new Set(c.del || []);
-  for (const id of gone) { del.delete(id); del.add(id); }
-  for (const id of back) del.delete(id);
-  note.collab = { shareId: c.shareId, had: collabHad(note), del: [...del].slice(-CDEL_MAX) };
+function collabRemember(note, gone = [], back = [], mine = false) {
+  const c = note.collab || { shareId: C.shareId }, del = new Set(c.del || []), own = new Set(c.own || []);
+  for (const id of gone) { del.delete(id); del.add(id); if (mine) { own.delete(id); own.add(id); } }
+  for (const id of back) { del.delete(id); own.delete(id); }
+  note.collab = { shareId: c.shareId, had: collabHad(note), del: [...del].slice(-CDEL_MAX), own: [...own].slice(-CDEL_MAX), old: c.old || {} };
+}
+const shortHash = (v) => { let h = 5381; for (let i = 0; i < v.length; i++) h = (h * 33 ^ v.charCodeAt(i)) | 0; return h; };
+/** 글자 상자를 고치기 전 내용을 적어 둠 */
+function collabOld(note, id, before) {
+  const c = note.collab || (note.collab = { shareId: C.shareId }), old = c.old || (c.old = {});
+  old[id] = [...(old[id] || []), shortHash(before)].slice(-200);
 }
 /** 떨어져 있는 동안 내가 지운 것들 */
 function collabGone(note) {
@@ -2236,7 +2244,8 @@ function collabGone(note) {
 /** 받은 노트(m)에 내 노트에만 있는 것을 더한 쪽 목록. 양쪽에서 지운 것은 빼고, 같은 손상을 둘이 고쳤으면 나중 것만 남김 */
 function collabMerge(mine, m) {
   const had = (mine.collab && mine.collab.had) || { t: {} };
-  const dead = new Set([...(m.del || []), ...collabGone(mine)]);
+  const old = (mine.collab && mine.collab.old) || {};
+  const dead = new Set([...(m.del || []), ...collabGone(mine), ...((mine.collab && mine.collab.own) || [])]);
   const local = new Map(mine.pages.map((p) => [p.id, p]));
   const pages = m.pages.filter((p) => !dead.has(p.id)).map((q) => {
     const p = local.get(q.id);
@@ -2261,7 +2270,9 @@ function collabMerge(mine, m) {
         const k = texts.findIndex((o) => o.id === x.id), j = JSON.stringify(x);
         if (k < 0) { texts.push(x); continue; }
         const theirs = JSON.stringify(texts[k]);
-        if (theirs === j || had.t[x.id] === j) continue; // 같거나, 나는 고치지 않음
+        if (theirs === j) continue;
+        if ((old[x.id] || []).includes(shortHash(theirs))) { texts[k] = x; continue; } // 내가 고친 것을 상대가 못 받음
+        if (had.t[x.id] === j) continue; // 나는 고치지 않음
         if (had.t[x.id] === theirs) texts[k] = x; // 나만 고침
         else texts.push({ ...x, id: uid(), y: (x.y || 0) + 24 }); // 둘 다 고침: 둘 다 남김
       }
@@ -2302,7 +2313,7 @@ function collabDiff() {
       if (!sy.s.has(s.id)) add.push(s);
     }
     for (const id of sy.s) if (!now.has(id) && !p.strokes.some((s) => s.id === id && live.has(s))) del.push(id);
-    for (const t of p.texts) { tnow.add(t.id); const j = JSON.stringify(t); if (sy.t.get(t.id) !== j) { tset.push(t); sy.t.set(t.id, j); } }
+    for (const t of p.texts) { tnow.add(t.id); const j = JSON.stringify(t); const b = sy.t.get(t.id); if (b !== j) { if (b) collabOld(note, t.id, b); tset.push(t); sy.t.set(t.id, j); } }
     for (const id of [...sy.t.keys()]) if (!tnow.has(id)) { tdel.push(id); sy.t.delete(id); }
     for (const s of add) sy.s.add(s.id);
     for (const id of del) sy.s.delete(id);
@@ -2310,7 +2321,7 @@ function collabDiff() {
     gone.push(...del, ...tdel); back.push(p.id, ...add.map((s) => s.id), ...tset.map((t) => t.id));
   }
   for (const id of [...C.synced.keys()]) if (!note.pages.some((p) => p.id === id)) { C.synced.delete(id); gone.push(id); }
-  if (moved) { collabRemember(note, gone, back); collabSave(note); }
+  if (moved) { collabRemember(note, gone, back, true); collabSave(note); }
 }
 // ---- 받은 것 적용 ----
 let collabSaveT = 0;
@@ -2359,6 +2370,7 @@ function applyPg(m, from) {
   const ph = (m.add || []).flatMap((s) => (s.dmg && s.dmg.ph) || []);
   if (ph.length) dmgAskPhotos(ph, from);
   if (!$('dmgSheet').hidden) dmgPhotos();
+  if (note.collab && note.collab.old) for (const t of [...(m.tset || []), ...(m.tdel || []).map((id) => ({ id }))]) if (t.id !== focused) delete note.collab.old[t.id]; // 서로 이어져 있음
   collabRemember(note, [...(m.del || []), ...(m.tdel || [])], [...(m.add || []), ...(m.tset || [])].map((x) => x.id));
   collabSave(note);
 }
@@ -2414,7 +2426,7 @@ function fullOf(note) {
     pages: note.pages.map((p) => ({ ...p, bg: p.bg.loading ? { t: 'blank' } : p.bg })) };
 }
 async function gotFull(m) {
-  if (C.has) return;
+  if (C.has || C.pendingFull) return;
   const ids = m.pages.map((p) => p.bg.blob).filter(Boolean);
   const need = await requestBlobs(ids, C.fullFrom);
   if (need.length) { C.pendingFull = m; C.wantBlobs = new Map(need.map((id) => [id, 1])); collabUI(); return; }
@@ -2422,9 +2434,11 @@ async function gotFull(m) {
 }
 async function finishFull(m) {
   if (C.has) return;
-  let note = H.notes.find((n) => n.collab && n.collab.shareId === m.shareId), merged = false;
+  let note = m.shareId && H.notes.find((n) => (n.collab && n.collab.shareId) === m.shareId || n.id === m.shareId), merged = false;
+  C.shareId = m.shareId; // 나중에 내가 다른 사람에게 이 노트를 보낼 때도 같은 노트로 알아보게
   if (note) {
     if (E.note === note) await closeNote();
+    if (!note.collab) note.collab = { shareId: m.shareId };
     const gone = collabGone(note); // 떨어져 있는 동안 내가 지운 것
     const pages = collabMerge(note, m);
     merged = true; note.pages = pages; note.title = m.title;
@@ -2446,16 +2460,19 @@ async function finishFull(m) {
   collabUI();
 }
 /** 노트 전체를 보낼 사람: 노트를 가진 사람 중 가장 먼저 들어온 사람 */
-function isProvider() {
+function isProvider(nth = 0) {
   if (!C.has) return false;
   const order = C.peers.map((p) => p.id);
   const holders = order.filter((id) => id === C.self || C.holders.has(id));
-  return holders[0] === C.self || (!holders.length && C.has) || (C.mode === 'nearbyHost');
+  return holders[nth % (holders.length || 1)] === C.self || (!holders.length && C.has) || (C.mode === 'nearbyHost');
 }
 function askFull() {
   if (C.has || Date.now() - C.lastJoin < 2000) return;
   C.lastJoin = Date.now();
-  collabSend({ t: 'join', name: myName(), pin: C.joinPin });
+  collabSend({ t: 'join', name: myName(), pin: C.joinPin, nth: C.nth });
+  // PC 서버에 끊긴 사람의 자리가 남아 있으면 그 사람이 보낼 차례가 되어 아무도 안 보냄 → 답이 없으면 다음 사람에게
+  clearTimeout(C.joinT);
+  if (C.mode === 'lan' && C.nth < 12) C.joinT = setTimeout(() => { if (C.on && !C.has && !C.pendingFull) { C.nth++; askFull(); } }, 4000);
 }
 async function collabHandle(m, from) {
   switch (m.t) {
@@ -2465,7 +2482,7 @@ async function collabHandle(m, from) {
       if (!C.has && m.has) askFull();
       break;
     case 'join':
-      if (!isProvider()) break;
+      if (!isProvider(Number(m.nth) || 0)) break;
       if (C.mode === 'nearbyHost') {
         if (String(m.pin || '') !== C.pin) { collabSend({ t: 'deny', why: '방 번호(4자리)가 맞지 않아요' }, from); host.collabKick && host.collabKick(from); break; }
         host.collabAdmit && host.collabAdmit(from);
@@ -2502,6 +2519,7 @@ async function ensureName() {
 function collabReset() {
   Object.assign(C, { on: false, mode: '', state: '', self: '', hub: '', peers: [], roster: null, noteId: null, shareId: null, has: false,
     pin: '', room: '', synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), pendingFull: null, joinPin: '' });
+  clearTimeout(C.joinT); C.nth = 0; C.lastJoin = 0;
   C.holders = new Set(); D.ask.clear();
 }
 function collabStop() {
