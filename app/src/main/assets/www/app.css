@@ -157,3 +157,10 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 #dmgSheet .box > *, #dmgListSheet .box > * { flex: none; }
 #dmgListSheet .dmgGrid { grid-template-columns: 1fr 1fr; }
 #dmgListSheet .dmgGrid label:first-child { grid-column: 1 / -1; }
+#dmgPh { display: flex; gap: 8px; }
+#dmgPh:empty { display: none; }
+#dmgPh .ph { position: relative; width: 96px; height: 96px; border-radius: 10px; overflow: hidden; background: var(--bg); display: flex; align-items: center; justify-content: center; font-size: 12px; }
+#dmgPh img { width: 100%; height: 100%; object-fit: cover; }
+#dmgPh button { position: absolute; top: 3px; right: 3px; width: 32px; height: 32px; border: 0; border-radius: 16px; background: rgba(0,0,0,.6); color: #fff; font-size: 15px; }
+#phView { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.92); display: flex; align-items: center; justify-content: center; }
+#phView img { max-width: 100%; max-height: 100%; }

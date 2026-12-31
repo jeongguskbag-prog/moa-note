@@ -121,6 +121,21 @@ class MainActivity : AppCompatActivity() {
         fileCallback = null
     }
 
+    /** 손상 사진 찍기: 휴대폰의 카메라 앱을 불러 앱 전용 임시 폴더(cache/photo)에 받음 (카메라 권한 없이) */
+    private var photoUri: Uri? = null
+    private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = photoUri
+        photoUri = null
+        fileCallback?.onReceiveValue(if (ok && uri != null) arrayOf(uri) else null)
+        fileCallback = null
+    }
+    private fun launchCamera() {
+        val dir = File(cacheDir, "photo").apply { deleteRecursively(); mkdirs() }
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", File(dir, "photo_${System.currentTimeMillis()}.jpg"))
+        photoUri = uri
+        takePhoto.launch(uri)
+    }
+
     /** 저장할 때 파일 이름과 형식(MIME)을 함께 넘기는 "다른 이름으로 저장" */
     private class CreateDoc : ActivityResultContract<Pair<String, String>, Uri?>() {
         override fun createIntent(context: Context, input: Pair<String, String>): Intent =
@@ -196,7 +211,12 @@ class MainActivity : AppCompatActivity() {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
                 val type = params.acceptTypes.firstOrNull { it.isNotBlank() } ?: "*/*"
-                return runCatching { pickContent.launch(type) }.onFailure { fileCallback = null; callback.onReceiveValue(null) }.isSuccess
+                // 여기서 false 를 돌려주면 WebView 가 callback 을 다시 쓰므로, 실패해도 직접 끝내고 true 를 돌려줌
+                runCatching { if (params.isCaptureEnabled) launchCamera() else pickContent.launch(type) }.onFailure {
+                    fileCallback = null; callback.onReceiveValue(null)
+                    toast(getString(R.string.no_picker))
+                }
+                return true
             }
         }
         web.addJavascriptInterface(Host(), "MoaHost")
