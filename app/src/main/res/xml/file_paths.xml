@@ -2,4 +2,6 @@
 <paths>
     <!-- 보내기용 PDF 만 (cache/share) -->
     <cache-path name="share" path="share/" />
+    <!-- 카메라 앱이 찍은 손상 사진을 받는 임시 자리 (cache/photo) -->
+    <cache-path name="photo" path="photo/" />
 </paths>

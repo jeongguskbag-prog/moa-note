@@ -5,4 +5,5 @@
     <string name="too_large">파일이 너무 커요 (최대 100MB).</string>
     <string name="share_failed">PDF 를 보내지 못했어요: %1$s</string>
     <string name="nearby_perm_denied">근처 휴대폰과 함께 쓰려면 근처 기기·블루투스 권한이 필요해요. 설정 → 애플리케이션 → 모아노트 → 권한에서 켤 수 있어요</string>
+    <string name="no_picker">카메라나 사진 앱을 열지 못했어요</string>
 </resources>

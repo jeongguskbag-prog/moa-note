@@ -858,6 +858,7 @@ async function openNote(id) {
   $('penOnly').setAttribute('aria-pressed', String(E.penOnly));
   updateUndo();
   dmgShowTool();
+  D.seen = new Set(phIds(n.pages));
   buildPages();
   $('pages').scrollTop = 0;
 }
@@ -867,6 +868,7 @@ async function closeNote() {
   readerClose();
   document.activeElement && document.activeElement.blur && document.activeElement.blur();
   await flushSave();
+  await dmgSweep(E.note);
   pageObserver.disconnect();
   $('pages').innerHTML = ''; E.els = [];
   E.note = null;
@@ -1338,6 +1340,7 @@ onTap($('noteMenu'), async (e) => {
       const ok = await ask({ title: `"${n.title}" 노트를 지울까요? 되돌릴 수 없어요.`, confirm: true });
       if (!ok) return;
       for (const p of n.pages) if (p.bg.blob) await dbDel('blobs', p.bg.blob);
+      for (const id of phIds(n.pages)) await dbDel('blobs', id);
       if (n.thumb) await dbDel('blobs', n.thumb);
       if (n.orig) await dbDel('blobs', n.orig.blob);
       if (n.unlocked) await dbDel('blobs', n.unlocked.blob);
@@ -1594,7 +1597,7 @@ async function copyNote(n, title) {
   try {
     const dup = async (id) => { if (!id) return id; const r = await dbGet('blobs', id); return r ? putBlob(r.blob) : id; };
     const pages = clone(n.pages);
-    for (const p of pages) { p.id = uid(); for (const s of p.strokes) if (s.dmg) s.dmg.key = uid(); if (p.bg.blob) p.bg.blob = await dup(p.bg.blob); }
+    for (const p of pages) { p.id = uid(); for (const s of p.strokes) if (s.dmg) { s.dmg.key = uid(); if (s.dmg.ph) s.dmg.ph = await Promise.all(s.dmg.ph.map(dup)); } if (p.bg.blob) p.bg.blob = await dup(p.bg.blob); }
     const extra = { title, kind: n.kind, pages, source: n.source, folderId: n.folderId };
     if (n.orig) extra.orig = { ...n.orig, blob: await dup(n.orig.blob) };
     if (n.src) extra.src = { ...n.src, blob: await dup(n.src.blob) };
@@ -1821,7 +1824,7 @@ const DMG = {
   etc: { name: '기타', color: '#4b5563' },
 };
 const DMG_PARTS = ['바닥판', '거더', '가로보', '교대', '교각', '받침', '신축이음', '난간'];
-const D = { type: 'crack', part: '', num: new Map(), key: null, isNew: false, listNote: null };
+const D = { type: 'crack', part: '', num: new Map(), key: null, isNew: false, listNote: null, seen: new Set(), ask: new Map() };
 const dmgType = (d) => DMG[d.type] || DMG.etc;
 const dmgHas = (n) => !!n && n.pages.some((p) => p.strokes.some((s) => s.dmg));
 let dmgOn = false;
@@ -1846,10 +1849,16 @@ function dmgNumber(n) {
   for (const x of dmgList(n)) if (D.num.get(x.d.key) !== x.no) { D.num.set(x.d.key, x.no); changed = true; }
   return changed;
 }
-/** 물량: 선 손상은 길이×개소 (m), 면 손상은 가로×세로×개소 (㎡). 덜 넣었으면 null */
+/** 물량: 선 손상은 길이×개소 (m), 면 손상은 가로×세로×개소 (㎡). 반올림하지 않은 값, 덜 넣었으면 null */
 function dmgQty(d) {
   const v = dmgType(d).line ? d.l : d.b && d.l ? d.b * d.l : 0;
-  return v > 0 ? Math.round((v * (d.n || 1) + 1e-9) * 100) / 100 : null;
+  return v > 0 ? v * (d.n || 1) : null;
+}
+/** 물량 글자: 둘째 자리까지는 늘, 작은 값은 넷째 자리까지 (0.004). 그보다 작아도 0 으로 보이지 않게 함 */
+function qtyText(v, max = 4) {
+  if (v > 0 && v < 0.5 / 10 ** max) return `<${(1 / 10 ** max).toFixed(max)}`;
+  const [a, b] = (Math.round(v * 10 ** max + 1e-6) / 10 ** max).toFixed(max).split('.');
+  return `${a}.${b.replace(/0+$/, '').padEnd(2, '0')}`;
 }
 const dmgUnit = (d) => (dmgType(d).line ? 'm' : '㎡');
 function dmgSize(d) {
@@ -1925,7 +1934,7 @@ function dmgOpen(s, isNew) {
   $('dmgParts').innerHTML = DMG_PARTS.map((t) => `<button type="button" data-part="${t}">${t}</button>`).join('');
   for (const [id, k] of [['dmgW', 'w'], ['dmgB', 'b'], ['dmgL', 'l'], ['dmgN', 'n'], ['dmgPart', 'part'], ['dmgMemo', 'memo']]) $(id).value = d[k] || '';
   $('dmgLater').textContent = isNew ? '크기는 나중에 넣기' : '닫기';
-  dmgPick(d.type);
+  dmgPick(d.type); dmgPhotos();
   $('toast').classList.remove('show'); // 안내 글이 입력 칸을 가리지 않게
   $('dmgSheet').hidden = false;
 }
@@ -1963,8 +1972,11 @@ function dmgSave() {
 }
 onTap($('dmgSheet'), (e) => {
   const b = e.target.closest('button');
-  if (!b) return; // 바깥을 눌러도 닫지 않음 (장갑 낀 손으로 잘못 눌러 넣던 값이 사라지지 않게)
-  if (b.dataset.dt) dmgPick(b.dataset.dt);
+  if (e.target.tagName === 'IMG') { $('phView').firstElementChild.src = e.target.src; $('phView').hidden = false; return; }
+  if (!b || b.disabled) return; // 바깥을 눌러도 닫지 않음 (장갑 낀 손으로 잘못 눌러 넣던 값이 사라지지 않게)
+  if (b.dataset.ph) $(b.dataset.ph).click();
+  else if (b.dataset.phdel) { dmgSetPhotos(D.key, (ph) => ph.filter((x) => x !== b.dataset.phdel)); dmgPhotos(); }
+  else if (b.dataset.dt) dmgPick(b.dataset.dt);
   else if (b.dataset.part) $('dmgPart').value = b.dataset.part;
   else if (b.dataset.c === 'save') dmgSave();
   else if (b.dataset.c === 'later') $('dmgSheet').hidden = true;
@@ -1978,17 +1990,82 @@ onTap($('dmgSheet'), (e) => {
     toast('손상을 지웠어요 · 되돌리기(↶)로 살릴 수 있어요');
   }
 });
+// ---- 손상 사진 (손상마다 3장까지). 줄인 사진을 blobs 에 두고 dmg.ph 에 id 만 적음. 다시 그려 저장하므로 찍은 위치 정보(EXIF)는 남지 않음 ----
+const PH_MAX = 3, PH_PX = 1600;
+const phIds = (pages) => pages.flatMap((p) => p.strokes.flatMap((s) => (s.dmg && s.dmg.ph) || []));
+/** 보고서의 사진 번호를 매김: x.ph = '1~3' */
+function dmgPhotoNos(list) {
+  let k = 0;
+  for (const x of list) { const c = (x.d.ph || []).length; x.ph = !c ? '' : c === 1 ? `${k + 1}` : `${k + 1}~${k + c}`; k += c; }
+  return list;
+}
+let phUrls = [];
+async function dmgPhotos() {
+  const at = dmgFind(D.key), ph = at ? E.note.pages[at.i].strokes[at.k].dmg.ph || [] : [];
+  const rows = await Promise.all(ph.map((id) => dbGet('blobs', id)));
+  for (const u of phUrls) URL.revokeObjectURL(u);
+  phUrls = rows.map((r) => (r ? URL.createObjectURL(r.blob) : ''));
+  $('dmgPh').innerHTML = ph.map((id, k) => `<span class="ph">${phUrls[k] ? `<img src="${phUrls[k]}" alt="사진 ${k + 1}">` : '<i>받는 중…</i>'}<button type="button" data-phdel="${esc(id)}" aria-label="사진 ${k + 1} 지우기">✕</button></span>`).join('');
+  $('dmgPhCnt').textContent = `사진 (${ph.length}/${PH_MAX})`;
+  for (const b of $('dmgPhAdd').children) b.disabled = ph.length >= PH_MAX;
+}
+/** 사진은 고르자마자 손상에 붙임 (크기를 다 넣기 전에 창을 닫아도 남게) */
+function dmgSetPhotos(key, fn) {
+  const at = dmgFind(key);
+  if (!at) return false;
+  if (!D.isNew) checkpoint(at.i);
+  const list = E.note.pages[at.i].strokes, old = list[at.k];
+  list[at.k] = { ...old, id: uid(), dmg: { ...old.dmg, ph: fn(old.dmg.ph || []).slice(0, PH_MAX), rev: Date.now() } };
+  redrawInk(at.i); scheduleSave();
+  return true;
+}
+async function dmgAddPhoto(file) {
+  const key = D.key;
+  if (!file) return;
+  busy(true, '사진 넣는 중…');
+  try {
+    const im = await createImageBitmap(file), z = Math.min(1, PH_PX / Math.max(im.width, im.height)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(im.width * z)); c.height = Math.max(1, Math.round(im.height * z));
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height); im.close();
+    const id = await putBlob(await canvasBlob(c, 'image/jpeg', 0.82));
+    D.seen.add(id);
+    if (!dmgSetPhotos(key, (ph) => [...ph, id])) toast('손상이 지워져서 사진을 붙이지 못했어요');
+    if (E.note) await flushSave();
+  } catch (e) { toast('이 사진은 읽지 못했어요. 다른 사진으로 해 주세요', 4000); console.warn('photo', e); } finally { busy(false); }
+  dmgPhotos();
+}
+for (const id of ['dmgCam', 'dmgPick']) $(id).addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; dmgAddPhoto(f); });
+/** 노트를 닫을 때, 이번에 지운 손상·사진의 그림 파일을 정리 (되돌리기는 닫으면 끝나므로 이때 지움) */
+async function dmgSweep(n) {
+  const now = new Set(phIds(n.pages)), gone = [...D.seen].filter((id) => !now.has(id));
+  D.seen = new Set();
+  for (const id of gone) await dbDel('blobs', id);
+}
+/** 함께 쓰기: 없는 사진을 달라고 함. 보낸 사람에게도 없으면 모두에게 한 번 더 물어봄 */
+async function dmgAskPhotos(ids, from) {
+  const need = [];
+  for (const id of new Set(ids)) { D.seen.add(id); if (!D.ask.has(id) && !(await dbGet('blobs', id))) need.push(id); }
+  if (!need.length) return;
+  for (const id of need) D.ask.set(id, from ? 'one' : 'all');
+  collabSend({ t: 'need', ids: need }, from);
+}
+function dmgGotPhoto(id, none) {
+  if (none) { if (D.ask.get(id) === 'one') { D.ask.set(id, 'all'); collabSend({ t: 'need', ids: [id] }); } return; }
+  D.ask.delete(id);
+  if (!$('dmgSheet').hidden) dmgPhotos();
+}
 // ---- 손상물량표 · 보고서 ----
 const today = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
 function dmgOpenList(n) {
   D.listNote = n;
+  if (C.on && n.id === C.noteId) dmgAskPhotos(phIds(n.pages), '');
   const f = n.dmgInfo || {}, list = dmgList(n);
   $('dmgBridge').value = f.bridge || n.title || ''; $('dmgWho').value = f.who || myName(); $('dmgDate').value = f.date || today();
   const miss = list.filter((x) => dmgQty(x.d) == null).length;
   $('dmgTable').innerHTML = !list.length ? '<p class="muted">아직 표시한 손상이 없어요</p>'
-    : `<table><tr><th>종류</th><th>건수</th><th>물량 합계</th></tr>${dmgSums(list).map((r) => `<tr><td>${dmgType(r.d).name}</td><td>${r.cnt}</td><td>${r.sum.toFixed(2)} ${dmgUnit(r.d)}</td></tr>`).join('')}</table>
+    : `<table><tr><th>종류</th><th>건수</th><th>물량 합계</th></tr>${dmgSums(list).map((r) => `<tr><td>${dmgType(r.d).name}</td><td>${r.cnt}</td><td>${esc(qtyText(r.sum))} ${dmgUnit(r.d)}</td></tr>`).join('')}</table>
       ${miss ? `<p class="dmgMiss">크기를 넣지 않은 손상이 ${miss}건 있어요 (합계에서 빠져 있어요)</p>` : ''}
-      <table class="rows"><tr><th>번호</th><th>종류</th><th>부재·위치</th><th>크기</th><th>물량</th></tr>${list.map((x) => `<tr data-key="${esc(x.d.key)}"><td>${x.no}</td><td>${dmgType(x.d).name}</td><td>${esc(x.d.part || '')}</td><td>${esc(dmgSize(x.d))}${x.d.n > 1 ? ` ×${x.d.n}` : ''}</td><td>${dmgQty(x.d) == null ? '미입력' : `${dmgQty(x.d).toFixed(2)} ${dmgUnit(x.d)}`}</td></tr>`).join('')}</table>`;
+      <table class="rows"><tr><th>번호</th><th>종류</th><th>부재·위치</th><th>크기</th><th>물량</th></tr>${list.map((x) => `<tr data-key="${esc(x.d.key)}"><td>${x.no}</td><td>${dmgType(x.d).name}${(x.d.ph || []).length ? ` 📷${x.d.ph.length}` : ''}</td><td>${esc(x.d.part || '')}</td><td>${esc(dmgSize(x.d))}${x.d.n > 1 ? ` ×${x.d.n}` : ''}</td><td>${dmgQty(x.d) == null ? '미입력' : `${esc(qtyText(dmgQty(x.d)))} ${dmgUnit(x.d)}`}</td></tr>`).join('')}</table>`;
   for (const b of $('dmgListSheet').querySelectorAll('.needs')) b.disabled = !list.length;
   $('toast').classList.remove('show');
   $('dmgListSheet').hidden = false;
@@ -1999,19 +2076,19 @@ function dmgInfo() {
   saveNote(n);
   return n.dmgInfo;
 }
-const dmgRow = (x) => [x.no, `${x.i + 1}`, x.d.part || '', dmgType(x.d).name, x.d.w || '', x.d.b || '', x.d.l || '', x.d.n || 1, dmgQty(x.d) == null ? '미입력' : dmgQty(x.d).toFixed(2), dmgUnit(x.d), x.d.memo || ''];
-const DMG_HEAD = ['번호', '쪽', '부재·위치', '손상 종류', '폭(mm)', '가로(m)', '길이·세로(m)', '개소', '물량', '단위', '메모'];
+const dmgRow = (x, max = 4) => [x.no, `${x.i + 1}`, x.d.part || '', dmgType(x.d).name, x.d.w || '', x.d.b || '', x.d.l || '', x.d.n || 1, dmgQty(x.d) == null ? '미입력' : qtyText(dmgQty(x.d), max), dmgUnit(x.d), x.ph || '', x.d.memo || ''];
+const DMG_HEAD = ['번호', '쪽', '부재·위치', '손상 종류', '폭(mm)', '가로(m)', '길이·세로(m)', '개소', '물량', '단위', '사진', '메모'];
 /** 엑셀에서 바로 열리는 표 (CSV). 글자가 수식으로 바뀌지 않게 막음 */
 function dmgCsv(n, f) {
   const q = (v) => { let t = String(v); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(t)) t = `'${t}`; return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
-  const list = dmgList(n), rows = [['손상물량표'], ['시설물', f.bridge], ['점검자', f.who], ['점검일', f.date], [], DMG_HEAD, ...list.map(dmgRow), [], ['종류별 합계'], ['손상 종류', '건수', '개소', '물량', '단위', '크기 미입력'],
-    ...dmgSums(list).map((r) => [dmgType(r.d).name, r.cnt, r.ea, r.sum.toFixed(2), dmgUnit(r.d), r.miss])];
+  const list = dmgPhotoNos(dmgList(n)), rows = [['손상물량표'], ['시설물', f.bridge], ['점검자', f.who], ['점검일', f.date], [], DMG_HEAD, ...list.map((x) => dmgRow(x, 8)), [], ['종류별 합계'], ['손상 종류', '건수', '개소', '물량', '단위', '크기 미입력'],
+    ...dmgSums(list).map((r) => [dmgType(r.d).name, r.cnt, r.ea, qtyText(r.sum, 8), dmgUnit(r.d), r.miss])];
   return new TextEncoder().encode(`\ufeff${rows.map((r) => r.map(q).join(',')).join('\r\n')}\r\n`);
 }
-/** 보고서: 요약 → 손상이 있는 도면 쪽 → 손상물량표 */
+/** 보고서: 요약 → 손상이 있는 도면 쪽 → 손상물량표 → 사진대지 */
 async function dmgReport(n, f) {
   dmgNumber(n);
-  const list = dmgList(n), W = 794, HH = 1123, K = 2, M = 48, out = [];
+  const list = dmgPhotoNos(dmgList(n)), photos = list.flatMap((x) => (x.d.ph || []).map((id) => ({ x, id }))), W = 794, HH = 1123, K = 2, M = 48, out = [];
   const add = async (c, w, h) => out.push({ jpeg: new Uint8Array(await (await canvasBlob(c, 'image/jpeg', 0.9)).arrayBuffer()), pxW: c.width, pxH: c.height, ptW: w * 0.75, ptH: h * 0.75 });
   const sheet = () => { const c = document.createElement('canvas'); c.width = W * K; c.height = HH * K; const g = c.getContext('2d'); g.scale(K, K); g.fillStyle = '#fff'; g.fillRect(0, 0, W, HH); g.textBaseline = 'middle'; return { c, g }; };
   const text = (g, t, x, y, size = 13, bold = false, max = 0) => {
@@ -2027,11 +2104,11 @@ async function dmgReport(n, f) {
     const { c, g } = sheet();
     text(g, '손상 조사 보고서', M, 80, 28, true);
     let y = 125;
-    for (const [a, b] of [['시설물', f.bridge], ['점검자', f.who], ['점검일', f.date], ['손상 건수', `${list.length}건`]]) { row(g, [a, b], [120, 578], y, 30, false); y += 30; }
+    for (const [a, b] of [['시설물', f.bridge], ['점검자', f.who], ['점검일', f.date], ['손상 건수', `${list.length}건${photos.length ? ` (사진 ${photos.length}장)` : ''}`]]) { row(g, [a, b], [120, 578], y, 30, false); y += 30; }
     y += 40; text(g, '종류별 손상 물량', M, y, 17, true); y += 20;
     const w = [170, 110, 110, 160, 148];
     row(g, ['손상 종류', '건수', '개소', '물량 합계', '크기 미입력'], w, y, 28, true); y += 28;
-    for (const r of dmgSums(list)) { row(g, [dmgType(r.d).name, r.cnt, r.ea, `${r.sum.toFixed(2)} ${dmgUnit(r.d)}`, r.miss ? `${r.miss}건` : ''], w, y, 28, false); y += 28; }
+    for (const r of dmgSums(list)) { row(g, [dmgType(r.d).name, r.cnt, r.ea, `${qtyText(r.sum)} ${dmgUnit(r.d)}`, r.miss ? `${r.miss}건` : ''], w, y, 28, false); y += 28; }
     text(g, '물량 = 균열은 길이×개소(m), 그 밖은 가로×세로×개소(㎡). 크기를 넣지 않은 손상은 합계에서 빠져 있습니다.', M, y + 24, 11);
     await add(c, W, HH);
   }
@@ -2040,7 +2117,7 @@ async function dmgReport(n, f) {
     const pg = n.pages[i], c = await renderPageTo(pg, BG_W / pg.w);
     await add(c, pg.w, pg.h);
   }
-  const w = [36, 28, 126, 66, 54, 54, 88, 38, 54, 34, 120], per = 34;
+  const w = [34, 26, 118, 62, 54, 54, 86, 36, 58, 34, 44, 92], per = 34;
   for (let k = 0; k < list.length; k += per) {
     const { c, g } = sheet();
     text(g, `손상물량표${list.length > per ? ` (${k / per + 1}/${Math.ceil(list.length / per)})` : ''}`, M, 60, 20, true);
@@ -2048,8 +2125,28 @@ async function dmgReport(n, f) {
     for (const x of list.slice(k, k + per)) { row(g, dmgRow(x), w, y, 28, false); y += 28; }
     await add(c, W, HH);
   }
+  // 사진대지: 한 쪽에 여섯 장
+  const cw = 341, ph = 256, ch = 318;
+  for (let k = 0; k < photos.length; k += 6) {
+    busy(true, `보고서 만드는 중… 사진 ${k + 1} / ${photos.length}`);
+    const { c, g } = sheet();
+    text(g, `사진대지${photos.length > 6 ? ` (${k / 6 + 1}/${Math.ceil(photos.length / 6)})` : ''}`, M, 60, 20, true);
+    for (const [q, { x, id }] of photos.slice(k, k + 6).entries()) {
+      const X = M + (q % 2) * (cw + 16), Y = 85 + Math.floor(q / 2) * (ch + 14);
+      g.fillStyle = '#f3f4f6'; g.fillRect(X, Y, cw, ph);
+      const r = await dbGet('blobs', id), im = r && await createImageBitmap(r.blob).catch(() => null);
+      if (im) { const z = Math.min(cw / im.width, ph / im.height); g.drawImage(im, X + (cw - im.width * z) / 2, Y + (ph - im.height * z) / 2, im.width * z, im.height * z); im.close(); }
+      else text(g, '사진을 아직 받지 못했습니다', X + 90, Y + ph / 2, 12);
+      g.lineWidth = 0.8; g.strokeStyle = '#6b7280'; g.strokeRect(X, Y, cw, ph); g.strokeRect(X, Y + ph, cw, ch - ph);
+      text(g, `사진 ${k + q + 1} · 손상 ${x.no}번 ${dmgType(x.d).name}${x.d.part ? ` · ${x.d.part}` : ''}`, X + 8, Y + ph + 20, 12.5, true, cw - 16);
+      const v = dmgQty(x.d);
+      text(g, [dmgSize(x.d), `${x.d.n || 1}개소`, v == null ? '크기 미입력' : `${qtyText(v)} ${dmgUnit(x.d)}`, x.d.memo].filter(Boolean).join(' · '), X + 8, Y + ph + 43, 11.5, false, cw - 16);
+    }
+    await add(c, W, HH);
+  }
   return buildPdf(out);
 }
+onTap($('phView'), () => { $('phView').hidden = true; });
 onTap($('dmgListSheet'), async (e) => {
   const sheet = $('dmgListSheet'), b = e.target.closest('button'), tr = e.target.closest('tr[data-key]'), n = D.listNote;
   if (tr && E.note === n) {
@@ -2142,7 +2239,7 @@ function collabDiff() {
 let collabSaveT = 0;
 function collabSave(note) { clearTimeout(collabSaveT); collabSaveT = setTimeout(() => saveNote(note), 600); }
 /** 받은 획·글자를 쪽에 넣음. 되돌리기 기록 속 같은 쪽에도 넣어 둠 (되돌릴 때 남의 획이 지워지지 않게) */
-function applyPg(m) {
+function applyPg(m, from) {
   const note = collabNote();
   if (!note) return;
   const i = note.pages.findIndex((p) => p.id === m.id);
@@ -2182,6 +2279,9 @@ function applyPg(m) {
       for (const t of note.pages[i].texts) if (t.id !== focused) addTextEl(i, t);
     }
   }
+  const ph = (m.add || []).flatMap((s) => (s.dmg && s.dmg.ph) || []);
+  if (ph.length) dmgAskPhotos(ph, from);
+  if (!$('dmgSheet').hidden) dmgPhotos();
   collabSave(note);
 }
 function applyPages(m, from) {
@@ -2214,12 +2314,15 @@ async function sendBlobs(ids, to) {
   }
 }
 async function gotBlob(m) {
+  const photo = D.ask.has(m.id);
+  if (photo && m.none) { dmgGotPhoto(m.id, true); return; }
   if (m.none) toast('보낸 사람 휴대폰에도 없는 쪽 그림이 있어요 · 그 쪽은 바탕이 비어 보여요', 5000);
   else {
     const bin = atob(m.b64), u8 = new Uint8Array(bin.length);
     for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
     await dbPut('blobs', { id: m.id, blob: new Blob([u8], { type: m.type }) });
   }
+  if (photo) { dmgGotPhoto(m.id, false); return; }
   C.wantBlobs.delete(m.id);
   if (C.pendingFull && !C.wantBlobs.size) { const f = C.pendingFull; C.pendingFull = null; await finishFull(f); return; }
   const note = collabNote();
@@ -2254,6 +2357,7 @@ async function finishFull(m) {
   collabSend({ t: 'hi', name: myName(), has: true });
   for (const q of C.queue.splice(0)) await collabHandle(q.m, q.from);
   if (!E.note || E.note.id !== note.id) { $('collabSheet').hidden = true; if (E.note) await closeNote(); openNote(note.id); }
+  dmgAskPhotos(phIds(note.pages), C.fullFrom);
   toast(`"${note.title}" 노트를 함께 쓰고 있어요`);
   collabUI();
 }
@@ -2292,7 +2396,7 @@ async function collabHandle(m, from) {
     case 'roster': C.roster = m.list; collabUI(); break;
     default:
       if (!C.has) { C.queue.push({ m, from }); break; }
-      if (m.t === 'pg') applyPg(m);
+      if (m.t === 'pg') applyPg(m, from);
       else if (m.t === 'pages') applyPages(m, from);
       else if (m.t === 'title') { const n = collabNote(); if (n) { n.title = m.v; C.title = m.v; if (E.note === n) $('noteTitle').value = m.v; collabSave(n); } }
   }
@@ -2314,7 +2418,7 @@ async function ensureName() {
 function collabReset() {
   Object.assign(C, { on: false, mode: '', state: '', self: '', hub: '', peers: [], roster: null, noteId: null, shareId: null, has: false,
     pin: '', room: '', synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), pendingFull: null, joinPin: '' });
-  C.holders = new Set();
+  C.holders = new Set(); D.ask.clear();
 }
 function collabStop() {
   if (host && host.collabStop) host.collabStop();
@@ -2505,6 +2609,7 @@ window.moaApp = {
   },
   /** 뒤로가기: 열린 창 → 편집 화면 → 앱 닫기 */
   handleBack() {
+    if (!$('phView').hidden) { $('phView').hidden = true; return; }
     if (HW.frame) { const app = HW.frame.contentWindow.hwpApp; if (app && app.ready) app.handleBack(); else closeHwpEditor(); return; }
     if (!$('readBar').hidden) { readerClose(); return; }
     for (const id of ['askSheet', 'dmgSheet', 'dmgListSheet', 'saveAsSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
