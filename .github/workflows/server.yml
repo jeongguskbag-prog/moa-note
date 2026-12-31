@@ -5,8 +5,8 @@ name: Server build
 on:
   workflow_dispatch:
   push:
+    branches: ["**"]
     paths: ["server/**", ".github/workflows/server.yml"]
-    tags: ["v*"]
 
 permissions:
   contents: read
