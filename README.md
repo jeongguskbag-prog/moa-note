@@ -1,7 +1,7 @@
 # 모아노트 (MoaNote)
 
 손글씨 노트에 **HWP·PDF·사진**을 그대로 가져와 그 위에 S펜으로 쓰는 안드로이드 노트 앱.
-광고 없음, 인터넷 권한 없음 — 노트는 휴대폰 안(앱 전용 저장 공간)에만 저장됩니다.
+광고 없음, 외부 서버로 보내지 않음 — 노트는 휴대폰 안(앱 전용 저장 공간)에만 저장됩니다. (함께 쓰기를 켰을 때만 근처 휴대폰·같은 와이파이 PC 와 주고받음)
 
 사용 설명서: [`docs/manual/index.html`](docs/manual/index.html) — 앱 안에도 들어 있음(`www/manual/`, 앱 정보 ⓘ → 📖 사용 설명서). 설명서를 고치면 `www/manual/` 에도 복사
 
@@ -14,6 +14,12 @@
 - **가져오기**: HWP·HWPX(rhwp 엔진), PDF(pdf.js), 사진, 삼성 노트 .sdocx(본문 글자·쪽 수·손글씨 획(색·굵기·압력) — 지우고 이어 쓸 수 있는 필기로) → 쪽마다 노트 한 장(쪽 그림 위에 필기). 여러 파일 한 번에, 다른 앱의 "열기·공유"로도
 - **HWP 원본 글자 고치기**: 가져온 HWP 는 원본도 함께 보관. 도구 줄의 "HWP 고치기"(또는 노트 ⋮ → "원본 글자 고치기")를 누르면 HWP 편집기가 앱 안에서 열리고, 💾 를 누르면 쪽 그림이 고친 내용으로 바뀜(펜 필기는 같은 쪽 번호에 그대로). "HWP 로 저장" 으로 고친 원본을 내보냄.
   편집기는 `www/hwp/` (hwp-editor 저장소의 `index.html`·`editor.js`·`editor.css` 를 그대로 복사, `?embed=1&engine=../engine/` 로 띄움)
+- **캐드 도면(DXF)**: `www/dxf.js` 가 앱 안에서 직접 읽어 쪽 그림으로 (선·폴리선(볼록)·원·호·타원·스플라인·해치·TEXT/MTEXT·치수·블록(INSERT 배열·대칭)·레이어 색/끄기/선 굵기·점선, 모델 공간만, UTF-8/CP949). 도면 글자는 검색·읽어주기용.
+- **캐드 도면(DWG)**: GNU LibreDWG 0.13.3 의 `dwg2dxf`(GPL-3.0-or-later)를 `scripts/build-libredwg.sh` 가 공식 배포본(sha256 고정)에서 Emscripten 으로 빌드 → `www/libredwg/`(저장소에 넣지 않음, CI 캐시). `www/dwg-worker.js` 가 별도 프로그램으로 실행해 DWG 파일을 DXF 파일로 바꾸고, 그림은 `dxf.js` 가 그림. 앱 정보에 GPL 전문·대응 소스 안내
+- **현장에서 함께 쓰기 (최대 4명)**: 노트 ⋮ → 👥. 펜을 뗄 때마다 바뀐 획·글자 상자·쪽 목록·제목만 주고받음(되돌리기는 내 것만). 통로 두 가지
+  - 📡 근처 휴대폰끼리 직접: Google Nearby Connections(P2P_STAR, 블루투스·와이파이 직접). 방 연 휴대폰이 가운데서 전달, 방 번호 4자리
+  - 💻 PC 서버: `server/` 의 Go 프로그램 `moanote-server`(표준 라이브러리만, 설치 없이 실행). SSE + POST 로 같은 방(6자리) 사람에게 전달만 하고 저장 안 함. 서버·앱 모두 사설 IP 만 허용
+  - 앱 쪽: `www/app.js` (함께 쓰기 부분), `Collab.kt` (통로), 받은 메시지는 `/__collab__/번호` 로 웹에 넘김
 - **내보내기**: 노트 전체를 PDF 로 저장하거나 카톡·메일·삼성 노트 등으로 보내기
 - **폴더**(칩을 길게 누르면 이름 바꾸기·지우기), **검색**(제목·글자 상자), 목록에서 노트를 길게 누르면 메뉴
 
@@ -26,6 +32,12 @@
 - 엔진은 저장소에 넣지 않고 `scripts/fetch-engines.sh` 가 빌드 때 받음 (버전·sha512 고정)
   - HWP: [@rhwp/core](https://www.npmjs.com/package/@rhwp/core) 0.9.0 (MIT)
   - PDF: [pdfjs-dist](https://www.npmjs.com/package/pdfjs-dist) 5.4.449 (Apache-2.0, Mozilla pdf.js)
+
+## PC 서버 (moanote-server)
+```bash
+cd server && go build -o moanote-server .   # 또는 Actions → "Server build" 의 Artifacts (Windows·Mac·Linux)
+./moanote-server            # -port 8765 (기본)
+```
 
 ## 빌드
 ```bash

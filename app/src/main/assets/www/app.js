@@ -141,7 +141,7 @@ longPress($('folders'), '[data-f]', async (b) => {
 
 $('search').addEventListener('input', () => { H.query = $('search').value.trim().toLowerCase(); renderGrid(); });
 
-const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글' };
+const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글', dxf: 'CAD', dwg: 'CAD' };
 async function renderGrid() {
   const q = H.query;
   const list = H.notes
@@ -190,6 +190,7 @@ $('newSheet').addEventListener('click', async (e) => {
   if (!b) return;
   if (b.dataset.tpl) { sheet.hidden = true; const n = await createNote(b.dataset.tpl); openNote(n.id); }
   if (b.dataset.c === 'import') { sheet.hidden = true; importFiles(); }
+  if (b.dataset.c === 'collabJoin') { sheet.hidden = true; openCollab('home'); }
 });
 const TPL_NAME = { blank: '무지', lined: '줄 노트', grid: '모눈', dots: '점' };
 function blankPage(tpl) { return { id: uid(), w: PAGE_W, h: PAGE_H, bg: { t: tpl || 'blank' }, strokes: [], texts: [] }; }
@@ -219,6 +220,9 @@ $('fileInput').addEventListener('change', async (e) => {
 function detectKind(bytes, name, mime) {
   const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase() || '';
   const head = String.fromCharCode(...bytes.subarray(0, 8));
+  if (ext === 'dwg' || /^(AC10\d\d|AC[12]\.\d\d)/.test(head)) return 'dwg';                                         // 오토캐드 DWG (형식 비공개)
+  if (ext === 'dxf' || /dxf/i.test(mime || '') || /^\s*0\r?\n\s*SECTION/.test(new TextDecoder('latin1').decode(bytes.subarray(0, 40))) ||
+    new TextDecoder('latin1').decode(bytes.subarray(0, 18)) === 'AutoCAD Binary DXF') return 'dxf';    // 캐드 DXF
   if (head.startsWith('%PDF') || ext === 'pdf' || mime === 'application/pdf') return 'pdf';
   if (/^(html?|xhtml|mhtml?)$/.test(ext) || mime === 'text/html' || /^\s*(<!doctype html|<html)/i.test(new TextDecoder().decode(bytes.subarray(0, 200)))) return 'html';
   if (/^(txt|md|markdown|text|log|csv)$/.test(ext) || /^text\/plain/.test(mime || '')) return 'text';
@@ -255,6 +259,7 @@ async function importBytes(bytes, name, mime) {
   await IMPORT.tail; // 앞에서 가져오던 PDF 가 아직 그리는 중이면 기다림
   const kind = detectKind(bytes, name, mime);
   const title = (name || '문서').replace(/\.[^.]+$/, '');
+  if (kind !== 'pdf') busy(false);
   if (!kind) { toast(`가져올 수 없는 파일이에요: ${name}`, 4000); return null; }
   busy(true, `${name} 가져오는 중…`);
   try {
@@ -288,6 +293,8 @@ async function importBytes(bytes, name, mime) {
     }
     else if (kind === 'hwp') pages = await hwpPages(bytes, name);
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
+    else if (kind === 'dxf') pages = [await dxfPage(bytes)];
+    else if (kind === 'dwg') { busy(true, `${name} 도면 바꾸는 중… (DWG → DXF)`); pages = [await dxfPage(await dwgToDxf(bytes))]; }
     else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
     else pages = [await imagePage(bytes, mime)];
     if (!pages.length) throw new Error('쪽이 없어요');
@@ -692,6 +699,32 @@ async function sdocPages(bytes) {
   return pages;
 }
 
+/** 캐드 도면(DXF) → 쪽 한 장. 가로 도면은 가로 쪽(A4 가로 너비)으로, 선이 또렷하게 PNG 로 */
+/** DWG → DXF: LibreDWG dwg2dxf(GPL, 별도 프로그램)를 웹 워커에서 돌려 DXF 파일을 받아 옴 */
+function dwgToDxf(bytes) {
+  return new Promise((resolve, reject) => {
+    let w;
+    try { w = new Worker('dwg-worker.js'); } catch (e) { reject(new Error(`DWG 변환기를 띄우지 못했어요: ${e.message || e}`)); return; }
+    const fail = (why) => reject(new Error(`DWG 도면을 읽지 못했어요 (${why}). 파일이 손상되었거나 아직 읽지 못하는 버전일 수 있어요 — 캐드에서 DXF 로 저장해 가져오면 열 수 있어요`));
+    const timer = setTimeout(() => { w.terminate(); fail('시간 초과: 도면이 너무 크거나 복잡해요'); }, 180000);
+    w.onmessage = (e) => {
+      clearTimeout(timer); w.terminate();
+      if (e.data.ok) resolve(new Uint8Array(e.data.dxf)); else { console.warn('dwg2dxf', e.data.err, e.data.log); fail(String(e.data.err).slice(0, 120)); }
+    };
+    w.onerror = (e) => { clearTimeout(timer); w.terminate(); fail(e.message || '변환기 오류'); };
+    const copy = bytes.slice();
+    w.postMessage({ bytes: copy.buffer }, [copy.buffer]);
+  });
+}
+async function dxfPage(bytes) {
+  const { dxfToCanvas } = await import('./dxf.js');
+  const { canvas: c, text } = dxfToCanvas(bytes);
+  const blob = await canvasBlob(c, 'image/png');
+  const w = c.width >= c.height ? PAGE_H : PAGE_W;
+  const pg = { id: uid(), w, h: Math.round(w * c.height / c.width), bg: { t: 'img', blob: await putBlob(blob) }, strokes: [], texts: [] };
+  if (text.trim()) pg.say = text.slice(0, 20000);
+  return pg;
+}
 async function imagePage(bytes, mime) {
   const bmp = await createImageBitmap(new Blob([bytes], { type: mime || 'image/*' }));
   const k = Math.min(1, BG_W / bmp.width);
@@ -1187,6 +1220,7 @@ function deletePage() {
 function scheduleSave() {
   clearTimeout(E.saveTimer);
   E.saveTimer = setTimeout(() => saveNote(E.note), 700);
+  if (C.on) collabLocalChanged(); // 함께 쓰는 중이면 바뀐 것을 바로 보냄
 }
 async function flushSave() { if (E.saveTimer) { clearTimeout(E.saveTimer); E.saveTimer = 0; await saveNote(E.note, true); } }
 async function saveNote(n, withThumb = false) {
@@ -1197,6 +1231,7 @@ async function saveNote(n, withThumb = false) {
   if (withThumb) await makeThumb(n);
   else { clearTimeout(E.thumbTimer); E.thumbTimer = setTimeout(() => makeThumb(n).then(() => dbPut('notes', n)), 2500); }
   await dbPut('notes', n);
+  if (C.on && n.id === C.noteId) collabLocalChanged();
   const k = H.notes.findIndex((x) => x.id === n.id);
   if (k >= 0) H.notes[k] = n; else H.notes.push(n);
 }
@@ -1233,6 +1268,7 @@ onTap($('noteMenu'), async (e) => {
     case 'saveUnlocked': saveUnlocked(n); break;
     case 'share': exportPdf(n, 'share'); break;
     case 'savePdf': exportPdf(n, 'save'); break;
+    case 'collab': openCollab('editor'); break;
     case 'addPage': addPage(); break;
     case 'delPage': deletePage(); break;
     case 'move': {
@@ -1644,7 +1680,396 @@ $('infoSheet').addEventListener('click', async (e) => {
 });
 
 // ---------- 안드로이드 앱과 주고받는 함수 ----------
+// ---------- 현장에서 함께 쓰기 (최대 4명) ----------
+// 통로 두 가지, 주고받는 내용은 같음:
+//  - 📡 근처 휴대폰끼리 직접 (Google Nearby: 블루투스·와이파이 직접 연결, 인터넷·서버 없음). 방을 연 휴대폰이 가운데서 전달
+//  - 💻 PC 서버 (같은 와이파이 안의 PC 에서 moanote-server 실행). 서버는 전달만 하고 저장하지 않음
+// 노트를 가진 사람(먼저 들어온 사람)이 새로 들어온 사람에게 노트 전체를 보내고, 그 뒤로는 바뀐 것만 주고받음:
+//  쪽마다 획(id)·글자 상자(id)의 더해짐·지워짐, 쪽 목록(추가·지우기), 제목. 쪽 그림(Blob)은 없는 사람에게만 보냄
+const C = {
+  on: false, mode: '', state: '', self: '', hub: '', peers: [], roster: null,
+  noteId: null, shareId: null, has: false, holders: new Set(), pin: '', room: '', addr: '',
+  synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), lastJoin: 0,
+  found: [], timer: 0, from: 'editor', pendingFull: null, joinPin: '',
+};
+const myName = () => { try { return localStorage.getItem('moa.myName') || ''; } catch { return ''; } };
+function collabNote() {
+  if (!C.noteId) return null;
+  if (E.note && E.note.id === C.noteId) return E.note;
+  return H.notes.find((n) => n.id === C.noteId) || null;
+}
+function collabSend(obj, to = '') {
+  if (!C.on || !host || !host.collabSend) return;
+  host.collabSend(to, JSON.stringify(obj));
+}
+const pageSig = (p) => `${p.id}:${p.w}x${Math.round(p.h)}:${p.bg.t}:${p.bg.blob || ''}`;
+/** 그리는 중인 획(아직 펜을 떼지 않은 것)은 보내지 않음 */
+function liveStrokes() { const s = new Set(); for (const p of E.pointers.values()) if (p.stroke) s.add(p.stroke); return s; }
+function markSynced(note) {
+  C.synced.clear();
+  for (const p of note.pages) {
+    for (const s of p.strokes) if (!s.id) s.id = uid();
+    C.synced.set(p.id, { s: new Set(p.strokes.map((s) => s.id)), t: new Map(p.texts.map((t) => [t.id, JSON.stringify(t)])) });
+  }
+  C.pagesSig = note.pages.map(pageSig).join('|');
+  C.title = note.title || '';
+}
+/** 내 노트에서 바뀐 것을 찾아 보냄 (자동 저장 때마다, 조금 모아서) */
+function collabLocalChanged() {
+  if (!C.on || !C.has) return;
+  clearTimeout(C.timer);
+  C.timer = setTimeout(collabDiff, 150);
+}
+function collabDiff() {
+  const note = collabNote();
+  if (!note || !C.on || !C.has) return;
+  if ((note.title || '') !== C.title) { C.title = note.title || ''; collabSend({ t: 'title', v: C.title }); }
+  const sig = note.pages.map(pageSig).join('|');
+  if (sig !== C.pagesSig) {
+    C.pagesSig = sig;
+    collabSend({ t: 'pages', list: note.pages.map((p) => ({ id: p.id, w: p.w, h: p.h, bg: p.bg.loading ? { t: 'blank' } : p.bg, say: p.say })) });
+  }
+  const live = liveStrokes();
+  for (const p of note.pages) {
+    let sy = C.synced.get(p.id);
+    if (!sy) { sy = { s: new Set(), t: new Map() }; C.synced.set(p.id, sy); }
+    const add = [], del = [], tset = [], tdel = [], now = new Set(), tnow = new Set();
+    for (const s of p.strokes) {
+      if (live.has(s)) continue;
+      if (!s.id) s.id = uid();
+      now.add(s.id);
+      if (!sy.s.has(s.id)) add.push(s);
+    }
+    for (const id of sy.s) if (!now.has(id) && !p.strokes.some((s) => s.id === id && live.has(s))) del.push(id);
+    for (const t of p.texts) { tnow.add(t.id); const j = JSON.stringify(t); if (sy.t.get(t.id) !== j) { tset.push(t); sy.t.set(t.id, j); } }
+    for (const id of [...sy.t.keys()]) if (!tnow.has(id)) { tdel.push(id); sy.t.delete(id); }
+    for (const s of add) sy.s.add(s.id);
+    for (const id of del) sy.s.delete(id);
+    if (add.length || del.length || tset.length || tdel.length) collabSend({ t: 'pg', id: p.id, add, del, tset, tdel });
+  }
+  for (const id of [...C.synced.keys()]) if (!note.pages.some((p) => p.id === id)) C.synced.delete(id);
+}
+// ---- 받은 것 적용 ----
+let collabSaveT = 0;
+function collabSave(note) { clearTimeout(collabSaveT); collabSaveT = setTimeout(() => saveNote(note), 600); }
+/** 받은 획·글자를 쪽에 넣음. 되돌리기 기록 속 같은 쪽에도 넣어 둠 (되돌릴 때 남의 획이 지워지지 않게) */
+function applyPg(m) {
+  const note = collabNote();
+  if (!note) return;
+  const i = note.pages.findIndex((p) => p.id === m.id);
+  if (i < 0) return;
+  const focused = document.activeElement && document.activeElement.classList.contains('tbox') ? document.activeElement.dataset.id : null;
+  const patch = (pg, live) => {
+    if (!pg || pg.id !== m.id) return;
+    if (m.del && m.del.length) { const d = new Set(m.del); pg.strokes = pg.strokes.filter((s) => !d.has(s.id)); }
+    for (const s of m.add || []) if (!pg.strokes.some((x) => x.id === s.id)) pg.strokes.push(live ? s : clone(s));
+    for (const t of m.tset || []) {
+      if (live && t.id === focused) continue; // 내가 고치고 있는 글자 상자는 내 것이 이김
+      const old = pg.texts.find((x) => x.id === t.id);
+      if (old) Object.assign(old, live ? t : clone(t)); else pg.texts.push(live ? t : clone(t));
+    }
+    if (m.tdel && m.tdel.length) { const d = new Set(m.tdel.filter((id) => !live || id !== focused)); pg.texts = pg.texts.filter((t) => !d.has(t.id)); }
+  };
+  patch(note.pages[i], true);
+  if (E.note === note) for (const st of [E.undo, E.redo]) for (const e of st) { patch(e.page); (e.pages || []).forEach((p) => patch(p)); }
+  const sy = C.synced.get(m.id) || { s: new Set(), t: new Map() };
+  for (const id of m.del || []) sy.s.delete(id);
+  for (const s of m.add || []) sy.s.add(s.id);
+  for (const id of m.tdel || []) sy.t.delete(id);
+  for (const t of note.pages[i].texts) sy.t.set(t.id, JSON.stringify(t));
+  C.synced.set(m.id, sy);
+  if (E.note === note && E.els[i]) {
+    redrawInk(i);
+    if (m.tset?.length || m.tdel?.length) {
+      for (const el of E.els[i].el.querySelectorAll('.tbox')) if (el.dataset.id !== focused) el.remove();
+      for (const t of note.pages[i].texts) if (t.id !== focused) addTextEl(i, t);
+    }
+  }
+  collabSave(note);
+}
+function applyPages(m, from) {
+  const note = collabNote();
+  if (!note) return;
+  const old = new Map(note.pages.map((p) => [p.id, p]));
+  note.pages = m.list.map((q) => {
+    const p = old.get(q.id) || { id: q.id, strokes: [], texts: [] };
+    p.w = q.w; p.h = q.h; p.bg = q.bg; if (q.say != null) p.say = q.say;
+    return p;
+  });
+  C.pagesSig = note.pages.map(pageSig).join('|');
+  for (const p of note.pages) if (!C.synced.has(p.id)) C.synced.set(p.id, { s: new Set(p.strokes.map((s) => s.id)), t: new Map(p.texts.map((t) => [t.id, JSON.stringify(t)])) });
+  requestBlobs(note.pages.map((p) => p.bg.blob).filter(Boolean), from);
+  if (E.note === note) { const y = $('pages').scrollTop / E.scale; buildPages(); $('pages').scrollTop = y * E.scale; }
+  collabSave(note);
+}
+async function requestBlobs(ids, from) {
+  const need = [];
+  for (const id of new Set(ids)) if (!(await dbGet('blobs', id))) need.push(id);
+  if (need.length) collabSend({ t: 'need', ids: need }, from);
+  return need;
+}
+async function sendBlobs(ids, to) {
+  for (const id of ids) {
+    const r = await dbGet('blobs', id);
+    if (!r) continue;
+    const u8 = new Uint8Array(await r.blob.arrayBuffer());
+    collabSend({ t: 'blob', id, type: r.blob.type || 'image/jpeg', b64: bytesToBase64(u8) }, to);
+  }
+}
+async function gotBlob(m) {
+  const bin = atob(m.b64), u8 = new Uint8Array(bin.length);
+  for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
+  await dbPut('blobs', { id: m.id, blob: new Blob([u8], { type: m.type }) });
+  C.wantBlobs.delete(m.id);
+  if (C.pendingFull && !C.wantBlobs.size) { const f = C.pendingFull; C.pendingFull = null; await finishFull(f); return; }
+  const note = collabNote();
+  if (note && E.note === note) note.pages.forEach((p, i) => { if (p.bg.blob === m.id && E.els[i]?.drawn) drawPageEl(i); });
+}
+// ---- 노트 전체 주고받기 ----
+function fullOf(note) {
+  for (const p of note.pages) for (const s of p.strokes) if (!s.id) s.id = uid();
+  return { t: 'full', shareId: C.shareId, title: note.title, kind: note.kind, tpl: note.tpl,
+    pages: note.pages.map((p) => ({ ...p, bg: p.bg.loading ? { t: 'blank' } : p.bg })) };
+}
+async function gotFull(m) {
+  if (C.has) return;
+  const ids = m.pages.map((p) => p.bg.blob).filter(Boolean);
+  const need = await requestBlobs(ids, C.fullFrom);
+  if (need.length) { C.pendingFull = m; C.wantBlobs = new Map(need.map((id) => [id, 1])); collabUI(); return; }
+  await finishFull(m);
+}
+async function finishFull(m) {
+  if (C.has) return;
+  let note = H.notes.find((n) => n.collab && n.collab.shareId === m.shareId);
+  if (note) {
+    if (E.note === note) await closeNote();
+    note.pages = m.pages; note.title = m.title;
+  } else {
+    note = await createNote(m.tpl || 'blank', { title: m.title, kind: m.kind === 'hwp' ? 'note' : m.kind, pages: m.pages, collab: { shareId: m.shareId } });
+  }
+  note.collab = { shareId: m.shareId };
+  await saveNote(note, true);
+  C.noteId = note.id; C.has = true;
+  markSynced(note);
+  collabSend({ t: 'hi', name: myName(), has: true });
+  for (const q of C.queue.splice(0)) await collabHandle(q.m, q.from);
+  if (!E.note || E.note.id !== note.id) { $('collabSheet').hidden = true; if (E.note) await closeNote(); openNote(note.id); }
+  toast(`"${note.title}" 노트를 함께 쓰고 있어요`);
+  collabUI();
+}
+/** 노트 전체를 보낼 사람: 노트를 가진 사람 중 가장 먼저 들어온 사람 */
+function isProvider() {
+  if (!C.has) return false;
+  const order = C.peers.map((p) => p.id);
+  const holders = order.filter((id) => id === C.self || C.holders.has(id));
+  return holders[0] === C.self || (!holders.length && C.has) || (C.mode === 'nearbyHost');
+}
+function askFull() {
+  if (C.has || Date.now() - C.lastJoin < 2000) return;
+  C.lastJoin = Date.now();
+  collabSend({ t: 'join', name: myName(), pin: C.joinPin });
+}
+async function collabHandle(m, from) {
+  switch (m.t) {
+    case 'hi':
+      if (m.has) C.holders.add(from); else C.holders.delete(from);
+      if (m.ask) collabSend({ t: 'hi', name: myName(), has: C.has }, from);
+      if (!C.has && m.has) askFull();
+      break;
+    case 'join':
+      if (!isProvider()) break;
+      if (C.mode === 'nearbyHost') {
+        if (String(m.pin || '') !== C.pin) { collabSend({ t: 'deny', why: '방 번호(4자리)가 맞지 않아요' }, from); host.collabKick && host.collabKick(from); break; }
+        host.collabAdmit && host.collabAdmit(from);
+        sendRoster();
+      }
+      { const note = collabNote(); if (note) { collabDiff(); collabSend(fullOf(note), from); } }
+      break;
+    case 'deny': toast(m.why || '들어가지 못했어요', 5000); collabStop(); break;
+    case 'need': sendBlobs(m.ids || [], from); break;
+    case 'blob': await gotBlob(m); break;
+    case 'full': C.fullFrom = from; await gotFull(m); break;
+    case 'roster': C.roster = m.list; collabUI(); break;
+    default:
+      if (!C.has) { C.queue.push({ m, from }); break; }
+      if (m.t === 'pg') applyPg(m);
+      else if (m.t === 'pages') applyPages(m, from);
+      else if (m.t === 'title') { const n = collabNote(); if (n) { n.title = m.v; C.title = m.v; if (E.note === n) $('noteTitle').value = m.v; collabSave(n); } }
+  }
+}
+function sendRoster() {
+  if (C.mode !== 'nearbyHost') return;
+  collabSend({ t: 'roster', list: C.peers.map((p) => p.name) });
+}
+// ---- 시작·끝 ----
+async function ensureName() {
+  let n = myName();
+  if (n) return n;
+  n = await ask({ title: '함께 쓸 때 다른 사람에게 보일 내 이름 (예: 김반장)', value: '' });
+  if (!n || !n.trim()) return null;
+  n = n.trim().slice(0, 20);
+  try { localStorage.setItem('moa.myName', n); } catch { /* 무시 */ }
+  return n;
+}
+function collabReset() {
+  Object.assign(C, { on: false, mode: '', state: '', self: '', hub: '', peers: [], roster: null, noteId: null, shareId: null, has: false,
+    pin: '', room: '', synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), pendingFull: null, joinPin: '' });
+  C.holders = new Set();
+}
+function collabStop() {
+  if (host && host.collabStop) host.collabStop();
+  const was = C.on;
+  collabReset();
+  document.body.classList.remove('collabOn');
+  if (was) toast('함께 쓰기를 끝냈어요 · 노트는 내 휴대폰에 그대로 남아요');
+  collabUI();
+}
+const rnd = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b % 10).join('');
+async function collabOpen(mode) {
+  const note = E.note;
+  if (!note) return;
+  const name = await ensureName(); if (!name) return;
+  await flushSave();
+  collabReset();
+  C.noteId = note.id; C.shareId = (note.collab && note.collab.shareId) || note.id; C.has = true;
+  note.collab = { shareId: C.shareId }; saveNote(note);
+  markSynced(note);
+  C.on = true; C.mode = mode;
+  if (mode === 'nearbyHost') {
+    C.pin = rnd(4);
+    host.collabNearbyHost(name, `${name} · ${note.title || '노트'}`.slice(0, 60));
+  } else {
+    const addr = $('collabAddr').value.trim();
+    if (!addr) { toast('PC 서버 주소를 넣어 주세요 (서버 창에 나온 주소)'); C.on = false; return; }
+    try { localStorage.setItem('moa.collabAddr', addr); } catch { /* 무시 */ }
+    C.addr = addr; C.room = rnd(6);
+    host.collabLan(addr, C.room, name);
+  }
+  document.body.classList.add('collabOn');
+  collabUI();
+}
+async function collabJoinLan() {
+  const name = await ensureName(); if (!name) return;
+  const addr = $('collabAddr').value.trim(), room = $('collabRoom').value.trim();
+  if (!addr || !/^\d{6}$/.test(room)) { toast('PC 서버 주소와 방 번호(6자리)를 넣어 주세요'); return; }
+  try { localStorage.setItem('moa.collabAddr', addr); } catch { /* 무시 */ }
+  collabReset();
+  C.on = true; C.mode = 'lan'; C.addr = addr; C.room = room;
+  host.collabLan(addr, room, name);
+  document.body.classList.add('collabOn');
+  collabUI();
+}
+async function collabFind() {
+  const name = await ensureName(); if (!name) return;
+  collabReset();
+  C.mode = 'find'; C.found = [];
+  host.collabNearbyFind(name);
+  collabUI();
+}
+async function collabJoinNearby(ep) {
+  const pin = await ask({ title: '방을 연 사람 화면에 보이는 방 번호 4자리를 넣어 주세요' });
+  if (!pin) return;
+  collabReset();
+  C.on = true; C.mode = 'nearbyGuest'; C.joinPin = pin.trim();
+  host.collabNearbyJoin(ep, myName());
+  document.body.classList.add('collabOn');
+  collabUI();
+}
+// ---- 앱(안드로이드)에서 오는 알림 ----
+async function collabEvent(type, json) {
+  const d = json ? JSON.parse(json) : {};
+  if (type === 'state') {
+    C.state = d.state;
+    if (d.state === 'closed' || d.state === 'error') {
+      if (d.msg) toast(d.msg, 6000);
+      if (C.on || C.mode === 'find') { const keep = C.mode === 'find' && d.state !== 'error'; if (!keep) { collabReset(); document.body.classList.remove('collabOn'); } }
+    }
+    if (d.state === 'connected' && !C.has) { collabSend({ t: 'hi', name: myName(), has: false, ask: true }); askFull(); }
+    collabUI();
+  } else if (type === 'found') {
+    C.found = d.list || []; collabUI();
+  } else if (type === 'peers') {
+    const before = new Set(C.peers.map((p) => p.id));
+    C.self = d.self || C.self; C.hub = d.hub || ''; C.peers = d.list || [];
+    for (const id of [...C.holders]) if (!C.peers.some((p) => p.id === id)) C.holders.delete(id);
+    const fresh = C.peers.some((p) => !before.has(p.id) && p.id !== C.self);
+    if (C.state !== 'connected' && C.peers.length) C.state = 'connected';
+    if (fresh || !before.size) collabSend({ t: 'hi', name: myName(), has: C.has, ask: true });
+    if (!C.has) askFull();
+    sendRoster();
+    collabUI();
+  } else if (type === 'msg') {
+    try {
+      const res = await fetch(`/__collab__/${d.id}`, { cache: 'no-store' });
+      const m = JSON.parse(await res.text());
+      await collabHandle(m, d.from);
+    } catch (e) { console.warn('collab msg', e); }
+  }
+}
+// ---- 화면 ----
+function collabUI() {
+  const box = $('collabBox');
+  if (!box) return;
+  const btn = $('collabBtn');
+  if (btn) { btn.hidden = !C.on; btn.textContent = `👥 ${Math.max(1, (C.roster || C.peers).length)}`; }
+  if ($('collabSheet').hidden) return;
+  const addr = (() => { try { return localStorage.getItem('moa.collabAddr') || ''; } catch { return ''; } })();
+  const names = (C.roster || C.peers.map((p) => p.name + (p.id === C.self ? ' (나)' : ''))).filter(Boolean);
+  let h = '<div class="title">👥 현장에서 함께 쓰기 <span class="muted small">(최대 4명)</span></div>';
+  if (!host || !host.collabSend) h += '<p class="muted">함께 쓰기는 모아노트 앱에서만 돼요.</p>';
+  else if (C.on) {
+    const how = C.mode === 'lan' ? `💻 PC 서버 ${esc(C.addr)}` : '📡 근처 휴대폰끼리 직접';
+    h += `<p>${how} · <b>${C.state === 'connected' || C.peers.length ? '연결됨' : C.mode === 'nearbyHost' ? '방 열림 · 들어오기를 기다리는 중' : '연결하는 중…'}</b></p>`;
+    if (C.mode === 'nearbyHost') h += `<div class="pin">방 번호 <b>${C.pin}</b></div><p class="muted small">함께 쓸 사람: 모아노트 ＋ → 👥 함께 쓰기 참여 → 근처 방 찾기 → 이 방을 누르고 위 번호를 넣어요</p>`;
+    if (C.mode === 'lan') h += `<div class="pin">방 번호 <b>${C.room}</b></div><p class="muted small">함께 쓸 사람: 같은 와이파이에서 모아노트 ＋ → 👥 함께 쓰기 참여 → PC 서버 에 주소 ${esc(C.addr)} 와 위 방 번호를 넣어요</p>`;
+    if (!C.has) h += `<p class="muted">${C.pendingFull ? `쪽 그림 받는 중… (남은 ${C.wantBlobs.size}장)` : '노트를 받는 중…'}</p>`;
+    h += `<div class="title sub">함께 쓰는 사람 ${names.length}명</div><div class="peers">${names.map((n) => `<span>${esc(n)}</span>`).join('') || '<span class="muted">아직 없어요</span>'}</div>`;
+    h += '<p class="muted small">펜을 떼면 다른 사람 화면에도 바로 나타나요. 글자 상자는 쓰는 대로 보여요.</p>';
+    h += '<button data-c="stop" class="wide danger">함께 쓰기 끝내기</button>';
+  } else if (C.mode === 'find') {
+    h += '<div class="title sub">📡 근처에 열린 방</div>';
+    h += C.found.length ? C.found.map((f) => `<button data-c="joinEp" data-ep="${esc(f.id)}" class="wide">${esc(f.name)}</button>`).join('') : '<p class="muted">찾는 중… 방을 연 휴대폰이 가까이(10m 안) 있어야 해요. 블루투스·와이파이·위치를 켜 주세요</p>';
+    h += '<button data-c="stopFind" class="wide ghost">찾기 그만</button>';
+  } else {
+    if (C.from === 'editor' && E.note) {
+      h += '<div class="title sub">이 노트로 방 열기</div>';
+      h += '<button data-c="openNearby" class="wide main">📡 근처 휴대폰과 함께 쓰기</button>';
+      h += '<p class="muted small">인터넷·서버 없이 블루투스·와이파이 직접 연결로 (10m 안팎). 내 휴대폰이 방이 돼요</p>';
+    }
+    h += `<div class="title sub">💻 PC 서버로</div><input id="collabAddr" placeholder="PC 서버 주소 (예: 192.168.0.10:8765)" value="${esc(addr)}" inputmode="url" autocomplete="off">`;
+    if (C.from === 'editor' && E.note) h += '<button data-c="openLan" class="wide">💻 이 노트로 PC 서버 방 열기</button>';
+    h += '<input id="collabRoom" placeholder="방 번호 6자리 (들어갈 때)" inputmode="numeric" maxlength="6" autocomplete="off"><button data-c="joinLan" class="wide">💻 PC 서버 방에 들어가기</button>';
+    h += '<p class="muted small">같은 와이파이(현장 공유기·핫스팟)에 연결된 PC 에서 moanote-server 를 켜 두면 돼요. 내용은 같은 와이파이 안에서만 오가고 PC 에 저장되지 않아요</p>';
+    h += '<div class="title sub">📡 근처 방에 들어가기</div><button data-c="find" class="wide">근처 방 찾기</button>';
+    h += `<p class="muted small">내 이름: ${esc(myName() || '(처음 들어갈 때 물어봐요)')} <button data-c="rename" class="link">바꾸기</button></p>`;
+  }
+  h += '<button data-c="close" class="wide ghost">닫기</button>';
+  box.innerHTML = h;
+}
+function openCollab(from) { C.from = from; $('collabSheet').hidden = false; collabUI(); }
+onTap($('collabSheet'), async (e) => {
+  const sheet = $('collabSheet'), b = e.target.closest('button');
+  if (e.target === sheet || (b && b.dataset.c === 'close')) { sheet.hidden = true; return; }
+  if (!b) return;
+  switch (b.dataset.c) {
+    case 'openNearby': collabOpen('nearbyHost'); break;
+    case 'openLan': collabOpen('lan'); break;
+    case 'joinLan': collabJoinLan(); break;
+    case 'find': collabFind(); break;
+    case 'stopFind': if (host.collabStop) host.collabStop(); collabReset(); collabUI(); break;
+    case 'joinEp': collabJoinNearby(b.dataset.ep); break;
+    case 'stop': if (await ask({ title: '함께 쓰기를 끝낼까요? 노트는 내 휴대폰에 남아요', confirm: true })) collabStop(); break;
+    case 'rename': { const n = await ask({ title: '함께 쓸 때 보일 내 이름', value: myName() }); if (n && n.trim()) { try { localStorage.setItem('moa.myName', n.trim().slice(0, 20)); } catch { /* 무시 */ } collabUI(); } break; }
+    default: break;
+  }
+});
+onTap($('collabBtn'), () => openCollab('editor'));
+
 window.moaApp = {
+  /** 앱이 파일을 고르자마자 부름: 다 읽을 때까지 "읽는 중" (null 이면 끔) */
+  hostReading(name) { if (name === null) busy(false); else busy(true, `${name || '파일'} 읽는 중…`); },
+  /** 함께 쓰기: 앱(근처 연결·PC 서버)이 알려 주는 상태·사람·받은 내용 */
+  collab: { ev: (type, json) => collabEvent(type, json) },
   /** 앱이 고른(또는 다른 앱에서 받은) 파일을 /__doc__/current 로 넣어 두고 부름 */
   async importFromHost(name, mime) {
     let note = null;
@@ -1661,6 +2086,7 @@ window.moaApp = {
     } catch (e) {
       toast(`파일을 읽지 못했어요: ${String(e.message || e)}`, 4000);
     } finally {
+      if (!IMPORT.note) busy(false);
       if (host && host.importFinished) host.importFinished();
     }
     if (note) { renderGrid(); openNote(note.id); }
@@ -1681,7 +2107,7 @@ window.moaApp = {
   handleBack() {
     if (HW.frame) { const app = HW.frame.contentWindow.hwpApp; if (app && app.ready) app.handleBack(); else closeHwpEditor(); return; }
     if (!$('readBar').hidden) { readerClose(); return; }
-    for (const id of ['askSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
+    for (const id of ['askSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
     if (E.note) { closeNote(); return; }
     if (H.query) { $('search').value = ''; H.query = ''; renderGrid(); return; }
     if (host) host.exit();

@@ -1,6 +1,9 @@
 package com.jeongguskbag.moanote
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -20,6 +23,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -37,12 +41,33 @@ import java.util.concurrent.Executors
  * 모아노트: WebView 하나에 노트 화면(assets/www, 웹)을 띄우고, 파일 가져오기·저장·보내기만 안드로이드가 맡는다.
  * - 화면과 엔진은 https://appassets.androidplatform.net/assets/www/ 에서 제공 (WebViewAssetLoader)
  * - 가져온 파일은 /__doc__/current 로 넘겨줌 (큰 파일도 문자열 변환 없이)
- * - 노트는 WebView 의 IndexedDB(앱 전용 저장 공간)에 저장. 인터넷 권한 없음
+ * - 노트는 WebView 의 IndexedDB(앱 전용 저장 공간)에 저장
+ * - 현장에서 함께 쓰기(Collab.kt): 근처 휴대폰끼리 직접 연결 또는 같은 와이파이 안의 PC 서버. 외부 인터넷 서버로는 보내지 않음
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var web: WebView
     private val io = Executors.newSingleThreadExecutor()
+
+    /** 현장에서 함께 쓰기: 받은 메시지·상태를 웹(moaApp.collab.ev)으로 */
+    private val collab by lazy {
+        Collab(this) { type, json -> js("window.moaApp && moaApp.collab && moaApp.collab.ev(${JSONObject.quote(type)}, ${JSONObject.quote(json)})") }
+    }
+    private var afterPerms: (() -> Unit)? = null
+    private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val then = afterPerms; afterPerms = null
+        if (res.values.all { it }) then?.invoke()
+        else js("moaApp.collab.ev('state', ${JSONObject.quote(JSONObject().put("state", "error").put("msg", getString(R.string.nearby_perm_denied)).toString())})")
+    }
+    /** 근처 연결에 필요한 권한 (안드로이드 버전마다 다름). 다 있으면 바로, 없으면 물어본 뒤 */
+    private fun withNearbyPerms(then: () -> Unit) = runOnUiThread {
+        val need = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 31) need += listOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+        if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.NEARBY_WIFI_DEVICES
+        if (Build.VERSION.SDK_INT <= 32) need += Manifest.permission.ACCESS_FINE_LOCATION
+        val missing = need.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) then() else { afterPerms = then; askPerms.launch(missing.toTypedArray()) }
+    }
 
     /** 소리로 읽기 (기기의 TTS 엔진). 처음 쓸 때 켬 */
     private var tts: TextToSpeech? = null
@@ -137,6 +162,11 @@ class MainActivity : AppCompatActivity() {
 
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/__collab__/") { path ->
+                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(collab.take(path.trim('/')))).apply {
+                    responseHeaders = mapOf("Cache-Control" to "no-store")
+                }
+            }
             .addPathHandler("/__doc__/") { _ ->
                 WebResourceResponse("application/octet-stream", null, ByteArrayInputStream(docBytes)).apply {
                     responseHeaders = mapOf("Cache-Control" to "no-store")
@@ -206,6 +236,8 @@ class MainActivity : AppCompatActivity() {
         io.execute {
             for (uri in uris) {
                 try {
+                    // 고르자마자 화면에 "읽는 중" 을 띄움 (큰 파일도 반응이 있게)
+                    js("window.moaApp && moaApp.hostReading && moaApp.hostReading(${JSONObject.quote(displayName(uri) ?: "")})")
                     val out = ByteArrayOutputStream()
                     contentResolver.openInputStream(uri)?.use { input ->
                         val buf = ByteArray(64 * 1024)
@@ -227,6 +259,7 @@ class MainActivity : AppCompatActivity() {
                     // 웹이 다 가져올 때까지 기다림 (최대 3분)
                     done.await(180, java.util.concurrent.TimeUnit.SECONDS)
                 } catch (e: Exception) {
+                    js("window.moaApp && moaApp.hostReading && moaApp.hostReading(null)")
                     runOnUiThread { toast(getString(R.string.open_failed, e.message ?: e.javaClass.simpleName)) }
                 }
             }
@@ -313,10 +346,29 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun stopSpeak() = runOnUiThread { tts?.stop() }
+
+        // ---- 현장에서 함께 쓰기 ----
+        @JavascriptInterface
+        fun collabNearbyHost(name: String, label: String) = withNearbyPerms { collab.nearbyHost(name, label) }
+        @JavascriptInterface
+        fun collabNearbyFind(name: String) = withNearbyPerms { collab.nearbyFind(name) }
+        @JavascriptInterface
+        fun collabNearbyJoin(endpoint: String, name: String) = withNearbyPerms { collab.nearbyJoin(endpoint, name) }
+        @JavascriptInterface
+        fun collabLan(addr: String, room: String, name: String) = collab.lan(addr, room, name)
+        @JavascriptInterface
+        fun collabSend(to: String, json: String) = collab.send(to, json)
+        @JavascriptInterface
+        fun collabAdmit(endpoint: String) = collab.admit(endpoint)
+        @JavascriptInterface
+        fun collabKick(endpoint: String) = collab.kick(endpoint)
+        @JavascriptInterface
+        fun collabStop() = collab.stop()
     }
 
     override fun onDestroy() {
         tts?.stop(); tts?.shutdown(); tts = null
+        collab.shutdown()
         web.removeJavascriptInterface("MoaHost")
         web.destroy()
         io.shutdown()
@@ -325,14 +377,9 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val MAX_BYTES = 100L * 1024 * 1024
-        val IMPORT_MIME_TYPES = arrayOf(
-            "application/pdf", "image/*",
-            "application/x-hwp", "application/haansofthwp", "application/vnd.hancom.hwp", "application/hwp",
-            "application/hwp+zip", "application/vnd.hancom.hwpx", "application/haansofthwpx", "application/x-hwpx",
-            "application/octet-stream", "application/zip",
-            // 삼성 노트(.sdocx): 삼성 폰은 "application/sdoc" 등으로 알려 줌. 기기마다 달라서 모든 파일도 고를 수 있게 두고,
-            // 가져올 수 없는 파일은 웹 쪽에서 "가져올 수 없는 파일이에요" 로 알려 줌
-            "application/sdoc", "application/sdocx", "*/*",
-        )
+        // 모든 파일을 고를 수 있게 함. 형식 이름(MIME)을 여러 개 주면 기기(파일 선택 화면)에 따라
+        // 캐드(.dxf·.dwg)·삼성 노트처럼 형식 이름이 없는 파일이 흐리게 나와 눌러도 고를 수 없음.
+        // 못 여는 파일은 웹 쪽에서 "가져올 수 없는 파일이에요" 로 알려 줌
+        val IMPORT_MIME_TYPES = arrayOf("*/*")
     }
 }

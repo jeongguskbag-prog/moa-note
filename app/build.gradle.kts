@@ -11,8 +11,8 @@ android {
         applicationId = "com.jeongguskbag.moanote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 5
+        versionName = "1.2.0"
     }
 
     // 출시용 서명: 키 파일과 비밀번호는 저장소에 넣지 않고 환경 변수로만 받음
@@ -52,6 +52,8 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.webkit:webkit:1.12.1")
+    // 현장에서 함께 쓰기: 근처 휴대폰끼리 직접 연결 (Google Nearby Connections)
+    implementation("com.google.android.gms:play-services-nearby:19.3.0")
 }
 
 // HWP·PDF 엔진(scripts/fetch-engines.sh 로 받음)이 없으면 빌드를 멈추고 알려 줌
