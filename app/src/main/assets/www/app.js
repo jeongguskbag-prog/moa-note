@@ -2671,7 +2671,7 @@ function collabUI() {
       h += '<div class="title sub">📡 근처 휴대폰끼리 (PC·인터넷 없이)</div><button data-c="openNearby" class="wide">근처 방 열기</button>';
       h += '<p class="muted small">블루투스·와이파이 직접 연결로 (10m 안팎). 내 휴대폰이 방이 돼요</p>';
     } else if (C.view === 'join') {
-      h += `<div class="title sub">💻 PC 서버 방</div>${addrBox}<input id="collabRoom" placeholder="방 번호 6자리 (방을 연 사람에게 받아요)" value="${esc(C.roomIn)}" inputmode="numeric" maxlength="6" autocomplete="off"><button data-c="joinLan" class="wide main">방에 들어가기</button>`;
+      h += `<div class="title sub">💻 PC 서버 방</div>${addrBox}<input id="collabRoom" placeholder="방 번호 6자리 (연 사람에게 받기)" value="${esc(C.roomIn)}" inputmode="numeric" maxlength="6" autocomplete="off"><button data-c="joinLan" class="wide main">방에 들어가기</button>`;
       h += '<p class="muted small">받은 글이 있으면 주소 칸에 통째로 붙여 넣으세요. 방 번호까지 채워져요</p>' + addrHelp;
       h += '<div class="title sub">📡 근처 방</div><button data-c="find" class="wide">근처 방 찾기</button>';
     }

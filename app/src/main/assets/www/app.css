@@ -129,6 +129,7 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 /* 현장에서 함께 쓰기 */
 .collabBtn { width: auto !important; padding: 0 10px; font-size: 14px; font-weight: 700; color: #16a34a; }
 #collabBox input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px 12px; margin: 6px 0; border-radius: 10px; border: 1px solid #d1d5db; }
+.sheet .wide, #collabBox > * { flex-shrink: 0; }
 #collabBox .cv { display: flex; gap: 8px; }
 #collabBox .cv button { flex: 1; min-height: 64px; padding: 8px 6px; border-radius: 12px; border: 2px solid var(--line); background: none; color: inherit; }
 #collabBox .cv button.on { border-color: #4338ca; background: #eef2ff; color: #312e81; }
