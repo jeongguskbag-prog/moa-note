@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/app/src/main/assets/www/libredwg"
 VER="0.13.3"
 SHA256="83f1f6e78a744777a481ff4520e4cef3f8ac4b2c1c25671077ca12fe81e8816e"
-STAMP="$VER/1"   # 빌드 옵션을 바꾸면 뒤 숫자를 올림
+STAMP="$VER/2"   # 빌드 옵션을 바꾸면 뒤 숫자를 올림
 
 if [ -f "$OUT/dwg2dxf.wasm" ] && [ "$(cat "$OUT/VERSION" 2>/dev/null)" = "$STAMP" ]; then
   echo "libredwg $STAMP already in place"; exit 0
@@ -26,9 +26,9 @@ tar xf "$tgz" -C "$work"
 cd "$work/libredwg-$VER"
 
 emconfigure ./configure --host=wasm32-unknown-emscripten --build="$(./build-aux/config.guess)" \
-  --disable-shared --enable-static --disable-bindings --disable-write --enable-release \
-  CFLAGS="-O2" >/dev/null
-emmake make -C src -j"$(nproc)" >/dev/null
+  --disable-shared --enable-static --disable-bindings --disable-write --enable-release --disable-werror \
+  CFLAGS="-O2 -Wno-format" >/dev/null
+emmake make -C src -j"$(nproc)" >/dev/null 2>"$work/make.err" || { tail -40 "$work/make.err"; exit 1; }
 
 mkdir -p "$OUT"
 emcc -O2 -I. -Iinclude -Isrc -Iprograms programs/dwg2dxf.c src/.libs/libredwg.a -o "$OUT/dwg2dxf.js" \
