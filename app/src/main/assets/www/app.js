@@ -301,7 +301,7 @@ async function importBytes(bytes, name, mime) {
     }
     else if (kind === 'hwp') pages = await hwpPages(bytes, name);
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
-    else if (kind === 'dxf') pages = [await dxfPage(bytes)];
+    else if (kind === 'dxf') pages = [await cadCheck(await dxfPage(bytes))];
     else if (kind === 'dwg') { busy(true, `${name} 도면 바꾸는 중… (DWG → DXF)`); pages = [await dwgPage(bytes)]; }
     else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
     else pages = [await imagePage(bytes, mime)];
@@ -733,18 +733,28 @@ async function dwgPage(bytes) {
   const cut = 'DWG 변환기가 이 도면을 끝까지 바꾸지 못했어요. 캐드에서 DXF 로 저장해 가져와 주세요';
   let pg;
   try { pg = await dxfPage(dxf); } catch (e) { throw whole ? e : new Error(cut); }
-  if (!whole) {
-    busy(false); // '읽는 중' 가림막이 물음창을 덮으면 누를 수 없음
-    if (!(await ask({ title: '도면 일부가 빠졌을 수 있어요\n\nDWG 변환기가 이 도면을 끝까지 바꾸지 못했어요. 정확한 도면이 필요하면 캐드에서 DXF 로 저장해 가져와 주세요.', confirm: true }))) throw new Error('가져오기를 취소했어요');
-  }
-  return pg;
+  return cadCheck(pg, whole);
+}
+/** 도면에서 빠지거나 다르게 보이는 것이 있으면 가져오기 전에 알림 (빠진 줄 모르고 쓰지 않게) */
+async function cadCheck(pg, whole = true) {
+  const { hidden, flat } = pg.solid, say = [];
+  delete pg.solid;
+  if (!whole) say.push('DWG 변환기가 이 도면을 끝까지 바꾸지 못했어요. 정확한 도면이 필요하면 캐드에서 DXF 로 저장해 가져와 주세요.');
+  if (hidden) say.push(`입체(3D) ${hidden}개는 보이지 않아요. 필요하면 캐드에서 평면 도면이나 PDF 로 저장해 가져와 주세요.`);
+  if (flat >= 3) say.push('입체로 그린 선·면은 위에서 내려다본 모양으로 납작하게 보여요.');
+  if (!say.length) return pg;
+  busy(false); // '읽는 중' 가림막이 물음창을 덮으면 누를 수 없음
+  const head = !whole ? '도면 일부가 빠졌을 수 있어요' : hidden ? '입체 부분은 보이지 않아요' : '입체 도면을 평면으로 보여 줘요';
+  if (await ask({ title: `${head}\n\n${say.join('\n\n')}\n\n이대로 가져올까요?`, confirm: true })) return pg;
+  await dbDel('blobs', pg.bg.blob);
+  throw new Error('가져오기를 취소했어요');
 }
 async function dxfPage(bytes) {
   const { dxfToCanvas } = await import('./dxf.js');
-  const { canvas: c, text } = dxfToCanvas(bytes);
+  const { canvas: c, text, solid } = dxfToCanvas(bytes);
   const blob = await canvasBlob(c, 'image/png');
   const w = c.width >= c.height ? PAGE_H : PAGE_W;
-  const pg = { id: uid(), w, h: Math.round(w * c.height / c.width), bg: { t: 'img', blob: await putBlob(blob) }, strokes: [], texts: [] };
+  const pg = { id: uid(), w, h: Math.round(w * c.height / c.width), bg: { t: 'img', blob: await putBlob(blob) }, strokes: [], texts: [], solid };
   if (text.trim()) pg.say = text.slice(0, 20000);
   return pg;
 }
