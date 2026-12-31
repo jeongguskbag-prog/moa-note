@@ -39,6 +39,7 @@
     <button data-tool="hl"><svg viewBox="0 0 24 24"><path d="M9 15l-4 4h6l1-1"/><path d="M8 14l7-9 4 4-9 7z"/></svg><span>형광펜</span></button>
     <button data-tool="eraser"><svg viewBox="0 0 24 24"><path d="M7 21h10"/><path d="M5 15l8-8 6 6-6 6H9z"/></svg><span>지우개</span></button>
     <button data-tool="text"><svg viewBox="0 0 24 24"><path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/></svg><span>글자</span></button>
+    <button data-tool="dmg" id="dmgTool" hidden><svg viewBox="0 0 24 24"><path d="M13 2l-3 6 4 3-5 5 2 2-3 4"/><path d="M4 4h4M4 20h2M17 8h3M17 16h3"/></svg><span>손상</span></button>
     <button data-tool="scroll"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M8 7l4-4 4 4"/><path d="M8 17l4 4 4-4"/></svg><span>넘기기</span></button>
     <button id="readBtn" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a3.5 3.5 0 0 1 0 6"/><path d="M18.5 6.5a7 7 0 0 1 0 11"/></svg><span>읽어주기</span></button>
     <button id="hwpEdit" hidden><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 9v6"/><path d="M12 9h4"/><path d="M12 12h4"/><path d="M12 15h3"/></svg><span>HWP 고치기</span></button>
@@ -92,11 +93,50 @@
     <button data-c="savePdf" class="wide">PDF 로 저장</button>
     <button data-c="saveAs" class="wide">💾 다른 이름으로 저장</button>
     <button data-c="collab" class="wide editorOnly main">👥 현장에서 함께 쓰기 (최대 4명)</button>
+    <button data-c="dmgTool" id="dmgToggle" class="wide editorOnly">🔧 손상 조사 도구 켜기</button>
+    <button data-c="dmgList" class="wide dmgOnly" hidden>📋 손상물량표 · 보고서</button>
     <button data-c="addPage" class="wide editorOnly">빈 쪽 추가</button>
     <button data-c="delPage" class="wide editorOnly">지금 보는 쪽 지우기</button>
     <button data-c="move" class="wide">폴더 옮기기</button>
     <button data-c="rename" class="wide homeOnly">이름 바꾸기</button>
     <button data-c="delete" class="wide danger">노트 지우기</button>
+    <button data-c="cancel" class="wide ghost">닫기</button>
+  </div>
+</div>
+
+<!-- 손상 크기 넣기 -->
+<div id="dmgSheet" class="sheet" hidden>
+  <div class="box">
+    <div class="title" id="dmgNo">손상</div>
+    <div id="dmgTypes" class="chips"></div>
+    <div class="dmgGrid">
+      <label id="dmgWBox">폭 (mm)<input id="dmgW" inputmode="decimal" autocomplete="off" placeholder="0.2"></label>
+      <label id="dmgBBox">가로 (m)<input id="dmgB" inputmode="decimal" autocomplete="off" placeholder="0.5"></label>
+      <label><span id="dmgLName">길이 (m)</span><input id="dmgL" inputmode="decimal" autocomplete="off" placeholder="1.5"></label>
+      <label>개소<input id="dmgN" inputmode="numeric" autocomplete="off" placeholder="1"></label>
+    </div>
+    <label class="dmgWide">부재·위치<input id="dmgPart" maxlength="40" autocomplete="off" placeholder="예: 바닥판 S1 하면"></label>
+    <div id="dmgParts" class="chips small"></div>
+    <label class="dmgWide">메모<input id="dmgMemo" maxlength="100" autocomplete="off"></label>
+    <button data-c="save" class="wide main">저장</button>
+    <button data-c="later" id="dmgLater" class="wide">닫기</button>
+    <button data-c="del" class="wide danger">이 손상 지우기</button>
+  </div>
+</div>
+
+<!-- 손상물량표 · 보고서 -->
+<div id="dmgListSheet" class="sheet" hidden>
+  <div class="box">
+    <div class="title">📋 손상물량표 · 보고서</div>
+    <div class="dmgGrid">
+      <label>시설물<input id="dmgBridge" maxlength="60" autocomplete="off"></label>
+      <label>점검자<input id="dmgWho" maxlength="40" autocomplete="off"></label>
+      <label>점검일<input id="dmgDate" maxlength="20" autocomplete="off"></label>
+    </div>
+    <div id="dmgTable"></div>
+    <button data-c="pdf" class="wide main needs">📄 보고서 PDF 저장 (요약·도면·물량표)</button>
+    <button data-c="send" class="wide needs">📤 보고서 보내기 (카톡·메일…)</button>
+    <button data-c="csv" class="wide needs">📊 엑셀용 물량표 저장 (.csv)</button>
     <button data-c="cancel" class="wide ghost">닫기</button>
   </div>
 </div>

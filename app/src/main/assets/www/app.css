@@ -136,3 +136,24 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 #collabBox button.link { background: none; border: 0; color: #2563eb; padding: 0 4px; font-size: inherit; min-height: 0; }
 
 #saveAsName { width: 100%; box-sizing: border-box; font-size: 17px; padding: 12px; margin: 6px 0 10px; border-radius: 10px; border: 1px solid #d1d5db; }
+
+/* 손상 표시 */
+#penBar .dt, #penBar .dl { flex: none; height: 32px; padding: 0 12px; border-radius: 16px; border: 2px solid var(--c, var(--line)); background: var(--card); color: var(--c, var(--fg)); font-weight: 700; font-size: 13.5px; white-space: nowrap; }
+#penBar .dt.on { background: var(--c); color: #fff; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.sheet .chips button { min-height: 42px; padding: 0 14px; border-radius: 21px; border: 2px solid var(--c, var(--line)); background: var(--card); color: var(--c, var(--fg)); font-weight: 700; font-size: 15px; }
+.sheet .chips button.on { background: var(--c); color: #fff; }
+.sheet .chips.small button { min-height: 36px; font-size: 13.5px; font-weight: 500; border-width: 1px; }
+.dmgGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.dmgGrid label, .dmgWide { font-size: 13px; color: var(--muted); display: block; }
+.dmgGrid label[hidden] { display: none; }
+.dmgGrid input, .dmgWide input { width: 100%; box-sizing: border-box; font-size: 17px; padding: 10px; margin-top: 3px; border-radius: 10px; border: 1px solid #d1d5db; background: var(--card); color: var(--fg); }
+#dmgTable { overflow-x: auto; }
+#dmgTable table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0; }
+#dmgTable th, #dmgTable td { border: 1px solid var(--line); padding: 7px 5px; text-align: left; }
+#dmgTable th { background: var(--bg); white-space: nowrap; }
+.dmgMiss { color: #b45309; font-size: 13px; margin: 4px 0; }
+.sheet button:disabled { opacity: .4; }
+#dmgSheet .box > *, #dmgListSheet .box > * { flex: none; }
+#dmgListSheet .dmgGrid { grid-template-columns: 1fr 1fr; }
+#dmgListSheet .dmgGrid label:first-child { grid-column: 1 / -1; }
