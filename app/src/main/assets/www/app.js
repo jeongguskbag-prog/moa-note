@@ -2200,6 +2200,69 @@ function markSynced(note) {
   C.pagesSig = note.pages.map(pageSig).join('|');
   C.title = note.title || '';
 }
+// ---- 끊겼다 다시 들어올 때 합치기 ----
+// note.collab = { shareId, had, del }
+//  had: 마지막으로 이어져 있을 때 내 노트에 있던 것 (쪽·획 id, 글자 상자 내용). 지금 없으면 "떨어져 있는 동안 내가 지운 것"
+//  del: 함께 쓰면서 지워진 것의 id. 떨어져 있던 사람이 들고 와도 다시 살아나지 않게
+const CDEL_MAX = 20000;
+function collabHad(note) {
+  const t = {};
+  for (const p of note.pages) for (const x of p.texts) t[x.id] = JSON.stringify(x);
+  return { p: note.pages.map((p) => p.id), s: note.pages.flatMap((p) => p.strokes.map((x) => x.id).filter(Boolean)), t };
+}
+function collabRemember(note, gone = [], back = []) {
+  const c = note.collab || { shareId: C.shareId }, del = new Set(c.del || []);
+  for (const id of gone) { del.delete(id); del.add(id); }
+  for (const id of back) del.delete(id);
+  note.collab = { shareId: c.shareId, had: collabHad(note), del: [...del].slice(-CDEL_MAX) };
+}
+/** 떨어져 있는 동안 내가 지운 것들 */
+function collabGone(note) {
+  const had = note.collab && note.collab.had;
+  if (!had) return [];
+  const now = collabHad(note), p = new Set(now.p), st = new Set(now.s);
+  return [...had.p.filter((id) => !p.has(id)), ...had.s.filter((id) => !st.has(id)), ...Object.keys(had.t).filter((id) => !(id in now.t))];
+}
+/** 받은 노트(m)에 내 노트에만 있는 것을 더한 쪽 목록. 양쪽에서 지운 것은 빼고, 같은 손상을 둘이 고쳤으면 나중 것만 남김 */
+function collabMerge(mine, m) {
+  const had = (mine.collab && mine.collab.had) || { t: {} };
+  const dead = new Set([...(m.del || []), ...collabGone(mine)]);
+  const local = new Map(mine.pages.map((p) => [p.id, p]));
+  const pages = m.pages.filter((p) => !dead.has(p.id)).map((q) => {
+    const p = local.get(q.id);
+    const strokes = q.strokes.filter((x) => !dead.has(x.id)), texts = q.texts.filter((x) => !dead.has(x.id));
+    if (p) {
+      const ids = new Set(strokes.map((x) => x.id));
+      for (const x of p.strokes) {
+        if (!x.id) x.id = uid();
+        if (ids.has(x.id) || dead.has(x.id)) continue;
+        if (x.dmg && x.dmg.key) {
+          const k = strokes.findIndex((o) => o.dmg && o.dmg.key === x.dmg.key);
+          if (k >= 0) {
+            const o = strokes[k].dmg;
+            if (x.dmg.rev > o.rev || (x.dmg.rev === o.rev && x.id > strokes[k].id)) strokes[k] = x;
+            continue;
+          }
+        }
+        strokes.push(x);
+      }
+      for (const x of p.texts) {
+        if (dead.has(x.id)) continue;
+        const k = texts.findIndex((o) => o.id === x.id), j = JSON.stringify(x);
+        if (k < 0) { texts.push(x); continue; }
+        const theirs = JSON.stringify(texts[k]);
+        if (theirs === j || had.t[x.id] === j) continue; // 같거나, 나는 고치지 않음
+        if (had.t[x.id] === theirs) texts[k] = x; // 나만 고침
+        else texts.push({ ...x, id: uid(), y: (x.y || 0) + 24 }); // 둘 다 고침: 둘 다 남김
+      }
+    }
+    return { ...q, strokes, texts };
+  });
+  // 내가 떨어져 있는 동안 더한 쪽
+  const have = new Set(m.pages.map((p) => p.id));
+  for (const p of mine.pages) if (!have.has(p.id) && !dead.has(p.id)) pages.push(p);
+  return pages;
+}
 /** 내 노트에서 바뀐 것을 찾아 보냄 (자동 저장 때마다, 조금 모아서) */
 function collabLocalChanged() {
   if (!C.on || !C.has) return;
@@ -2210,9 +2273,11 @@ function collabDiff() {
   const note = collabNote();
   if (!note || !C.on || !C.has) return;
   if ((note.title || '') !== C.title) { C.title = note.title || ''; collabSend({ t: 'title', v: C.title }); }
+  const gone = [], back = [];
   const sig = note.pages.map(pageSig).join('|');
+  let moved = false;
   if (sig !== C.pagesSig) {
-    C.pagesSig = sig;
+    C.pagesSig = sig; moved = true;
     collabSend({ t: 'pages', list: note.pages.map((p) => ({ id: p.id, w: p.w, h: p.h, bg: p.bg.loading ? { t: 'blank' } : p.bg, say: p.say })) });
   }
   const live = liveStrokes();
@@ -2231,9 +2296,11 @@ function collabDiff() {
     for (const id of [...sy.t.keys()]) if (!tnow.has(id)) { tdel.push(id); sy.t.delete(id); }
     for (const s of add) sy.s.add(s.id);
     for (const id of del) sy.s.delete(id);
-    if (add.length || del.length || tset.length || tdel.length) collabSend({ t: 'pg', id: p.id, add, del, tset, tdel });
+    if (add.length || del.length || tset.length || tdel.length) { collabSend({ t: 'pg', id: p.id, add, del, tset, tdel }); moved = true; }
+    gone.push(...del, ...tdel); back.push(p.id, ...add.map((s) => s.id), ...tset.map((t) => t.id));
   }
-  for (const id of [...C.synced.keys()]) if (!note.pages.some((p) => p.id === id)) C.synced.delete(id);
+  for (const id of [...C.synced.keys()]) if (!note.pages.some((p) => p.id === id)) { C.synced.delete(id); gone.push(id); }
+  if (moved) { collabRemember(note, gone, back); collabSave(note); }
 }
 // ---- 받은 것 적용 ----
 let collabSaveT = 0;
@@ -2282,6 +2349,7 @@ function applyPg(m, from) {
   const ph = (m.add || []).flatMap((s) => (s.dmg && s.dmg.ph) || []);
   if (ph.length) dmgAskPhotos(ph, from);
   if (!$('dmgSheet').hidden) dmgPhotos();
+  collabRemember(note, [...(m.del || []), ...(m.tdel || [])], [...(m.add || []), ...(m.tset || [])].map((x) => x.id));
   collabSave(note);
 }
 function applyPages(m, from) {
@@ -2297,6 +2365,7 @@ function applyPages(m, from) {
   for (const p of note.pages) if (!C.synced.has(p.id)) C.synced.set(p.id, { s: new Set(p.strokes.map((s) => s.id)), t: new Map(p.texts.map((t) => [t.id, JSON.stringify(t)])) });
   requestBlobs(note.pages.map((p) => p.bg.blob).filter(Boolean), from);
   if (E.note === note) { const y = $('pages').scrollTop / E.scale; buildPages(); $('pages').scrollTop = y * E.scale; }
+  collabRemember(note, [...old.keys()].filter((id) => !m.list.some((q) => q.id === id)), m.list.map((q) => q.id));
   collabSave(note);
 }
 async function requestBlobs(ids, from) {
@@ -2331,7 +2400,7 @@ async function gotBlob(m) {
 // ---- 노트 전체 주고받기 ----
 function fullOf(note) {
   for (const p of note.pages) for (const s of p.strokes) if (!s.id) s.id = uid();
-  return { t: 'full', shareId: C.shareId, title: note.title, kind: note.kind, tpl: note.tpl,
+  return { t: 'full', shareId: C.shareId, del: (note.collab && note.collab.del) || [], title: note.title, kind: note.kind, tpl: note.tpl,
     pages: note.pages.map((p) => ({ ...p, bg: p.bg.loading ? { t: 'blank' } : p.bg })) };
 }
 async function gotFull(m) {
@@ -2343,18 +2412,23 @@ async function gotFull(m) {
 }
 async function finishFull(m) {
   if (C.has) return;
-  let note = H.notes.find((n) => n.collab && n.collab.shareId === m.shareId);
+  let note = H.notes.find((n) => n.collab && n.collab.shareId === m.shareId), merged = false;
   if (note) {
     if (E.note === note) await closeNote();
-    note.pages = m.pages; note.title = m.title;
+    const gone = collabGone(note); // 떨어져 있는 동안 내가 지운 것
+    const pages = collabMerge(note, m);
+    merged = true; note.pages = pages; note.title = m.title;
+    note.collab.del = [...new Set([...(note.collab.del || []).filter((id) => !m.pages.some((p) => p.id === id || p.strokes.some((s) => s.id === id) || p.texts.some((t) => t.id === id))), ...(m.del || []), ...gone])];
   } else {
     note = await createNote(m.tpl || 'blank', { title: m.title, kind: m.kind === 'hwp' ? 'note' : m.kind, pages: m.pages, collab: { shareId: m.shareId } });
   }
-  note.collab = { shareId: m.shareId };
+  if (!merged) note.collab = { shareId: m.shareId, del: m.del || [] };
+  collabRemember(note);
   await saveNote(note, true);
   C.noteId = note.id; C.has = true;
-  markSynced(note);
+  markSynced(merged ? { pages: m.pages, title: m.title } : note); // 합쳤으면 받은 것 기준으로 표시해 두고, 아래에서 내 것만 보냄
   collabSend({ t: 'hi', name: myName(), has: true });
+  if (merged) collabDiff();
   for (const q of C.queue.splice(0)) await collabHandle(q.m, q.from);
   if (!E.note || E.note.id !== note.id) { $('collabSheet').hidden = true; if (E.note) await closeNote(); openNote(note.id); }
   dmgAskPhotos(phIds(note.pages), C.fullFrom);
@@ -2436,7 +2510,7 @@ async function collabOpen(mode) {
   await flushSave();
   collabReset();
   C.noteId = note.id; C.shareId = (note.collab && note.collab.shareId) || note.id; C.has = true;
-  note.collab = { shareId: C.shareId }; saveNote(note);
+  collabRemember(note, collabGone(note)); saveNote(note);
   markSynced(note);
   C.on = true; C.mode = mode;
   if (mode === 'nearbyHost') {
