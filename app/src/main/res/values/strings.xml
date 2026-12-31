@@ -4,4 +4,5 @@
     <string name="open_failed">Could not open the file: %1$s</string>
     <string name="too_large">The file is too large (max 100 MB).</string>
     <string name="share_failed">Could not send the PDF: %1$s</string>
+    <string name="nearby_perm_denied">Nearby devices / Bluetooth permission is needed to work together with nearby phones.</string>
 </resources>

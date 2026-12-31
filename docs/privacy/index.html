@@ -38,11 +38,11 @@
     </svg>
     <h1>모아노트 개인정보처리방침</h1>
   </header>
-  <p class="meta">시행일: 2026년 11월 21일 · 적용 앱: 모아노트 (Android, 패키지 <code>com.jeongguskbag.moanote</code>)</p>
+  <p class="meta">시행일: 2026년 12월 31일 · 적용 앱: 모아노트 (Android, 패키지 <code>com.jeongguskbag.moanote</code>)</p>
 
   <div class="summary">
     <p><strong>요약: 모아노트는 어떤 개인정보도 수집·저장·전송하지 않습니다.</strong>
-    노트와 가져온 문서는 휴대폰 안에만 저장됩니다. 앱에는 인터넷 권한이 없어 외부 서버와 통신할 수 없으며, 광고·분석·오류 보고 도구도 포함되어 있지 않습니다.</p>
+    노트와 가져온 문서는 휴대폰 안에만 저장되며, 개발자나 외부 인터넷 서버로 보내지 않습니다. 광고·분석·오류 보고 도구도 포함되어 있지 않습니다. 사용자가 "현장에서 함께 쓰기"를 켰을 때만, 사용자가 고른 근처 휴대폰 또는 같은 와이파이 안의 PC 와 노트 내용을 주고받습니다.</p>
   </div>
   <nav><a href="#en">English version below ↓</a></nav>
 
@@ -60,13 +60,18 @@
 
   <h2>3. 권한</h2>
   <ul>
-    <li><strong>요청하는 권한이 없습니다.</strong> 파일 가져오기·저장은 안드로이드 시스템 파일 선택 화면으로만 합니다.</li>
-    <li><strong>인터넷 권한도 없습니다.</strong></li>
+    <li>파일 가져오기·저장은 안드로이드 시스템 파일 선택 화면으로만 하며, 저장소 권한을 요청하지 않습니다.</li>
+    <li><strong>근처 기기(블루투스·와이파이), 위치(안드로이드 12 이하)</strong>: "현장에서 함께 쓰기 → 근처 휴대폰" 을 켤 때만 요청합니다. 근처 휴대폰을 찾고 직접 연결하는 데만 쓰며, 위치 정보를 읽거나 저장하지 않습니다 (Google Play 서비스의 Nearby Connections 사용).</li>
+    <li><strong>인터넷(네트워크)</strong>: "현장에서 함께 쓰기 → PC 서버" 에서 같은 와이파이 안의 PC(사설 IP 주소)에 연결하는 데만 씁니다. 앱은 사설 IP 가 아닌 주소에는 연결하지 않습니다.</li>
   </ul>
+
+  <h2>3-1. 현장에서 함께 쓰기</h2>
+  <p>사용자가 켰을 때만 동작합니다. 함께 쓰는 노트의 내용(손글씨·글자·쪽 그림·제목)과 사용자가 정한 표시 이름이, 방에 들어온 최대 3명의 다른 사용자 휴대폰으로 직접 또는 같은 와이파이 안의 PC 서버(moanote-server)를 거쳐 전달됩니다.
+  PC 서버는 받은 내용을 방 안의 다른 사람에게 전달만 하고 저장하지 않으며, 공유기 안(사설 IP)에서 온 연결만 받습니다. 개발자나 외부 서버로는 어떤 내용도 전송되지 않습니다. 함께 쓰기를 끝내면 연결이 끊기고, 노트는 각자의 휴대폰에 남습니다.</p>
 
   <h2>4. 제3자 제공 및 처리 위탁</h2>
   <p>수집하는 개인정보가 없으므로 제3자에게 제공하거나 처리를 위탁하는 개인정보가 없습니다.
-  앱에는 광고, 분석, 오류 보고 등 제3자 SDK가 포함되어 있지 않습니다.
+  앱에는 광고, 분석, 오류 보고 등 제3자 SDK가 포함되어 있지 않습니다. 근처 휴대폰 직접 연결에는 Google Play 서비스의 Nearby Connections 를 쓰며, 노트 내용은 연결된 휴대폰 사이에서만 오갑니다.
   HWP·PDF 처리에 쓰는 오픈소스 엔진(rhwp, MIT / pdf.js, Apache-2.0)은 앱 안에 들어 있으며 외부와 통신하지 않습니다.</p>
 
   <h2>5. 보관 및 파기</h2>
@@ -86,10 +91,10 @@
   <p>개인정보 관련 문의는 <a href="https://github.com/jeongguskbag-prog/moa-note/issues">GitHub 이슈</a>로 남겨 주세요.</p>
 
   <h2 id="en">MoaNote Privacy Policy (English)</h2>
-  <p class="meta">Effective date: November 21, 2026 · App: MoaNote (Android, package <code>com.jeongguskbag.moanote</code>)</p>
+  <p class="meta">Effective date: December 31, 2026 · App: MoaNote (Android, package <code>com.jeongguskbag.moanote</code>)</p>
   <div class="summary">
     <p><strong>Summary: MoaNote does not collect, store or transmit any personal data.</strong>
-    Your notes and imported files stay on your phone. The app has no internet permission, so it cannot communicate with any server, and it contains no advertising, analytics or crash-reporting tools.</p>
+    Your notes and imported files stay on your phone and are never sent to the developer or to any internet server. The app contains no advertising, analytics or crash-reporting tools. Only when you turn on "Work together on site" does the app exchange the shared note with nearby phones you choose or with a PC on the same Wi-Fi.</p>
   </div>
 
   <h3>1. Data we collect</h3>
@@ -101,12 +106,16 @@
 
   <h3>3. Permissions</h3>
   <ul>
-    <li><strong>No permissions are requested.</strong> Files are imported and saved only through the Android system file picker.</li>
-    <li><strong>No internet permission.</strong></li>
+    <li>Files are imported and saved only through the Android system file picker; no storage permission is requested.</li>
+    <li><strong>Nearby devices (Bluetooth / Wi-Fi) and location (Android 12 and below)</strong>: requested only when you start "Work together → nearby phones", and used only to find and connect directly to nearby phones (Google Play services Nearby Connections). Location is never read or stored.</li>
+    <li><strong>Internet (network)</strong>: used only for "Work together → PC server", to connect to a PC on the same Wi-Fi (private IP addresses only). The app does not connect to any non-private address.</li>
   </ul>
 
+  <h3>3-1. Working together on site</h3>
+  <p>Works only when you turn it on. The shared note's content (handwriting, text, page images, title) and the display name you chose are sent to up to three other users in the room, directly between phones or through a PC server (moanote-server) on the same Wi-Fi. The PC server only relays content to others in the room, does not store it, and accepts connections only from private (LAN) addresses. Nothing is sent to the developer or to any external server.</p>
+
   <h3>4. Sharing with third parties</h3>
-  <p>We collect no personal data, so none is shared or processed by third parties. The app contains no third-party advertising, analytics or crash-reporting SDKs.
+  <p>We collect no personal data, so none is shared or processed by third parties. The app contains no third-party advertising, analytics or crash-reporting SDKs. Direct connection to nearby phones uses Google Play services Nearby Connections; note content travels only between the connected phones.
   The open-source engines it uses (rhwp, MIT; pdf.js, Apache-2.0) run inside the app and do not communicate with anything.</p>
 
   <h3>5. Retention and deletion</h3>

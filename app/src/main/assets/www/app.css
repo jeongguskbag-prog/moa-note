@@ -84,7 +84,7 @@ body:not([data-tool="text"]) .tbox { pointer-events: none; }
 .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.38); display: flex; align-items: flex-end; justify-content: center; z-index: 20; }
 .sheet .box { width: 100%; max-width: 520px; max-height: 88vh; overflow: auto; background: var(--card); color: var(--fg); border-radius: 18px 18px 0 0;
   padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px; }
-.sheet .title { font-weight: 800; font-size: 17px; margin-bottom: 2px; }
+.sheet .title { font-weight: 800; font-size: 17px; margin-bottom: 2px; white-space: pre-line; }
 .sheet .title.sub { font-size: 14px; margin-top: 8px; color: var(--muted); }
 .sheet button.wide, .sheet .row button { height: 48px; border-radius: 12px; border: 0; background: var(--bg); font-size: 15.5px; }
 .sheet button.main { background: var(--brand); color: #fff; font-weight: 700; }
@@ -123,3 +123,12 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 #readBar .rtoggle[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
 #readBar .rinfo { flex: none; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .page.reading { box-shadow: 0 0 0 3px var(--brand-2), 0 1px 4px rgba(0,0,0,.25); }
+
+/* 현장에서 함께 쓰기 */
+.collabBtn { width: auto !important; padding: 0 10px; font-size: 14px; font-weight: 700; color: #16a34a; }
+#collabBox input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px 12px; margin: 6px 0; border-radius: 10px; border: 1px solid #d1d5db; }
+#collabBox .pin { font-size: 18px; margin: 8px 0; padding: 10px 12px; border-radius: 12px; background: #ecfdf5; color: #065f46; }
+#collabBox .pin b { font-size: 28px; letter-spacing: 4px; margin-left: 6px; }
+#collabBox .peers { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+#collabBox .peers span { padding: 4px 10px; border-radius: 999px; background: #eef2ff; font-size: 14px; }
+#collabBox button.link { background: none; border: 0; color: #2563eb; padding: 0 4px; font-size: inherit; min-height: 0; }
