@@ -65,7 +65,7 @@
 <p>모아노트는 <strong>손글씨 노트 앱</strong>이에요. 빈 노트에 바로 쓰는 것은 물론, <strong>HWP(한글) · PDF · 사진 · 삼성 노트</strong> 파일을 가져와서 그 위에 S펜이나 손가락으로 쓸 수 있어요.</p>
 <ul>
   <li>광고가 없어요.</li>
-  <li>노트는 <strong>이 휴대폰 안에만</strong> 저장되고, 외부 인터넷 서버로 보내지 않아요. (함께 쓰기를 켰을 때만 근처 휴대폰 · 같은 와이파이 PC 와 주고받아요 — 11장)</li>
+  <li>노트는 <strong>이 휴대폰 안에만</strong> 저장되고, 외부 인터넷 서버로 보내지 않아요. (함께 쓰기를 켰을 때만 근처 휴대폰 · 내가 켠 PC 서버와 주고받아요 — 11장)</li>
   <li>캐드 도면(DXF)도 가져와서 그 위에 쓸 수 있어요.</li>
   <li>현장에서 <strong>최대 4명</strong>이 한 노트에 함께 쓸 수 있어요 (11장).</li>
   <li>HWP 문서는 앱 안에서 원래 글자도 고칠 수 있어요 (7장).</li>
@@ -246,24 +246,35 @@
 <table>
   <tr><th>방법</th><th>필요한 것</th><th>이럴 때</th></tr>
   <tr><td>📡 근처 휴대폰끼리 직접</td><td>휴대폰만. 블루투스 · 와이파이 · 위치를 켜요 (인터넷 · 공유기 없어도 돼요)</td><td>한 자리에 모여 있을 때 (10m 안팎)</td></tr>
-  <tr><td>💻 PC 서버</td><td>같은 와이파이(현장 공유기 · 핫스팟)에 연결된 PC 에서 <strong>moanote-server</strong> 실행</td><td>사람이 흩어져 있거나 연결이 더 안정적이어야 할 때</td></tr>
+  <tr><td>💻 PC 서버</td><td>PC 에서 <strong>moanote-server</strong> 실행. 같은 와이파이로, 또는 외부에서 휴대폰 인터넷으로</td><td>사람이 흩어져 있거나 연결이 더 안정적이어야 할 때</td></tr>
 </table>
 <h3>📡 근처 휴대폰끼리 직접</h3>
 <ol>
-  <li><strong>방 여는 사람</strong>: 함께 쓸 노트를 열고 <kbd>⋮</kbd> → <strong>👥 현장에서 함께 쓰기</strong> → <strong>📡 근처 휴대폰과 함께 쓰기</strong>. 처음이면 내 이름(예: 김반장)과 근처 기기 권한을 물어봐요. 화면에 <strong>방 번호 4자리</strong>가 나와요.</li>
-  <li><strong>들어갈 사람</strong>: <kbd>＋</kbd> → <strong>👥 함께 쓰기 참여</strong> → <strong>근처 방 찾기</strong> → 나타난 방을 누르고 방 번호 4자리를 넣어요.</li>
+  <li><strong>방 여는 사람</strong>: 함께 쓸 노트를 열고 <kbd>⋮</kbd> → <strong>👥 현장에서 함께 쓰기</strong> → <strong>근처 방 열기</strong>. 처음이면 내 이름(예: 김반장)과 근처 기기 권한을 물어봐요. 화면에 <strong>방 번호 4자리</strong>가 나와요.</li>
+  <li><strong>들어갈 사람</strong>: <kbd>＋</kbd> → <strong>👥 함께 쓰기</strong> → <strong>방에 들어가기</strong> → <strong>근처 방 찾기</strong> → 나타난 방을 누르고 방 번호 4자리를 넣어요.</li>
   <li>노트가 통째로 넘어와 열려요. 이제 함께 쓰면 돼요.</li>
 </ol>
 <h3>💻 PC 서버</h3>
+<p>방은 노트 <kbd>⋮</kbd> 에서 열어도 되고, 첫 화면 <kbd>＋</kbd> → <strong>👥 함께 쓰기</strong> → <strong>방 새로 열기</strong> 에서 노트를 골라 열어도 돼요. 방 번호는 방을 열면 화면에 나와요.</p>
 <ol>
-  <li>PC 에 <strong>moanote-server</strong> 를 받아 실행해요 (설치 없음. Windows: <code>moanote-server-windows.exe</code> 를 두 번 클릭). 창에 <code>192.168.0.10:8765</code> 같은 <strong>주소</strong>가 나와요. Windows 방화벽이 물으면 <strong>개인 네트워크 허용</strong>을 눌러요.</li>
-  <li><strong>방 여는 사람</strong>: 노트 <kbd>⋮</kbd> → <strong>👥 현장에서 함께 쓰기</strong> → PC 서버 주소를 넣고 <strong>💻 이 노트로 PC 서버 방 열기</strong>. <strong>방 번호 6자리</strong>가 나와요.</li>
-  <li><strong>들어갈 사람</strong>: <kbd>＋</kbd> → <strong>👥 함께 쓰기 참여</strong> → 같은 주소와 방 번호 6자리를 넣고 <strong>💻 PC 서버 방에 들어가기</strong>.</li>
+  <li>PC 에 <strong>moanote-server</strong> 를 받아 실행해요 (설치 없음. Windows: <code>moanote-server-windows.exe</code> 를 두 번 클릭). <strong>1 (같은 와이파이에서만)</strong> 은 그냥 엔터를 눌러요. 창에 <code>192.168.0.10:8765</code> 같은 <strong>주소</strong>가 나와요. Windows 방화벽이 물으면 <strong>개인 네트워크 허용</strong>을 눌러요.</li>
+  <li><strong>방 여는 사람</strong>: 노트 <kbd>⋮</kbd> → <strong>👥 현장에서 함께 쓰기</strong> → PC 서버 주소를 넣고 <strong>방 열기</strong>. <strong>방 번호 6자리</strong>가 나와요.</li>
+  <li><strong>들어갈 사람</strong>: <kbd>＋</kbd> → <strong>👥 함께 쓰기</strong> → <strong>방에 들어가기</strong> → 같은 주소와 방 번호 6자리를 넣고 <strong>방에 들어가기</strong>.</li>
 </ol>
+<h3>🌐 외부에서 휴대폰 인터넷(LTE · 5G)으로</h3>
+<p>PC 는 사무실이나 집에 켜 두고, 현장의 휴대폰들은 와이파이 없이 접속할 수 있어요.</p>
+<ol>
+  <li>PC 에서 <strong>moanote-server</strong> 를 켜고 <strong>2 (외부에서도)</strong> 를 누르고 엔터. 공유기에 외부 접속을 자동으로 부탁해요.</li>
+  <li>창에 나온 <code>1.2.3.4:8765#ABCD-…</code> 한 줄을 <strong># 뒤 접속 암호까지 그대로</strong> PC 서버 주소 칸에 넣고 방을 열어요.</li>
+  <li><strong>📋 주소와 방 번호 복사</strong>를 눌러 함께 쓸 사람에게 보내요. 받은 사람은 그 글을 주소 칸에 통째로 붙여 넣으면 돼요.</li>
+</ol>
+<div class="tip">💡 PC 와 같은 와이파이에 있는 사람은 창에 함께 나온 <code>192.168…#ABCD-…</code> 주소로 같은 방에 들어와요.<br>
+💡 접속 암호는 PC 에 저장돼 다음에도 같아요. 다른 사람이 알게 되었으면 서버를 켤 때 <strong>3</strong> 을 눌러 새로 만드세요.<br>
+💡 "자동으로 열지 못했어요" 가 나오면 공유기에서 UPnP 를 켜거나, 창에 나온 대로 포트포워딩을 넣어요. "바깥 주소가 인터넷에서 바로 닿지 않아요" 가 나오면 통신사에 공인 IP 를 물어봐야 해요.</div>
 <div class="tip">💡 함께 쓰는 동안 노트 화면 위에 <strong>👥 3</strong> 처럼 사람 수가 보여요. 누르면 방 번호 · 함께 쓰는 사람 · 끝내기가 나와요.<br>
 💡 끝내도 노트는 각자 휴대폰에 그대로 남아요. 같은 노트로 다시 방을 열면 이어서 함께 쓸 수 있어요. 연결이 끊긴 동안 각자 쓴 것은 다시 들어올 때 하나로 합쳐져요.<br>
 💡 ↶(되돌리기)는 내가 한 것만 되돌려요. 다른 사람이 쓴 것은 지워지지 않아요.</div>
-<div class="warn">🔒 내용은 근처 휴대폰끼리, 또는 같은 와이파이 안의 PC 를 거쳐서만 오가요. 외부 인터넷 서버로는 보내지 않고, PC 서버는 전달만 하고 저장하지 않아요. PC 서버 주소는 공유기 안 주소(192.168.x.x · 10.x.x.x 등)만 쓸 수 있어요.<br>
+<div class="warn">🔒 내용은 근처 휴대폰끼리, 또는 내가 켠 PC 서버를 거쳐서만 오가요. PC 서버는 전달만 하고 저장하지 않아요. 외부 접속은 접속 암호가 있어야 하고, 오가는 내용은 모두 암호화돼요. 접속 암호는 함께 쓸 사람에게만 알려 주세요.<br>
 ⚠️ 근처 연결은 Google Play 서비스가 있는 안드로이드 휴대폰에서 돼요.</div>
 
 <h2 id="faq">12. 자주 묻는 질문</h2>
@@ -281,6 +292,7 @@
 <p>두 휴대폰 모두 블루투스 · 와이파이 · 위치(안드로이드 12 이하)를 켜고, 모아노트에 근처 기기 권한을 허용했는지 확인해 주세요. 그래도 안 되면 PC 서버 방법을 써 보세요.</p>
 <h3>PC 서버에 연결하지 못했다고 나와요</h3>
 <p>휴대폰과 PC 가 <strong>같은 와이파이</strong>인지, 서버 창이 켜져 있는지, 주소(숫자와 :8765)가 맞는지 확인해 주세요. Windows 방화벽에서 moanote-server 를 허용해야 해요. 손님용 와이파이는 기기끼리 연결을 막기도 해요.</p>
+<p>외부에서 접속할 때는 와이파이를 끈 휴대폰의 인터넷 창에 <code>http://주소:8765/ping</code> 을 넣어 보세요. <code>moanote-server ok</code> 가 나오면 PC 까지는 닿는 거예요. PC 가 절전 모드로 들어가면 끊겨요.</p>
 <h3>입체(3D) 도면도 보이나요?</h3>
 <p>모아노트는 캐드 도면을 평면으로 보여 줘요. 입체로 그린 선·면은 위에서 내려다본 모양으로 보이고, 덩어리 입체(솔리드)·곡면·그물(메시)은 보이지 않아요. 그런 도면을 가져오면 먼저 알려 드려요. 캐드에서 필요한 면을 평면 도면이나 PDF 로 저장해 가져오세요.</p>
 <h3>DWG 도면이 안 열리거나 일부가 빠져요</h3>
