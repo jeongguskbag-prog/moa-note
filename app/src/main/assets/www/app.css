@@ -132,3 +132,5 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 #collabBox .peers { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 #collabBox .peers span { padding: 4px 10px; border-radius: 999px; background: #eef2ff; font-size: 14px; }
 #collabBox button.link { background: none; border: 0; color: #2563eb; padding: 0 4px; font-size: inherit; min-height: 0; }
+
+#saveAsName { width: 100%; box-sizing: border-box; font-size: 17px; padding: 12px; margin: 6px 0 10px; border-radius: 10px; border: 1px solid #d1d5db; }

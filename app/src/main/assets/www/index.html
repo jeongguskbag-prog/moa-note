@@ -90,12 +90,28 @@
     <button data-c="saveUnlocked" class="wide unlockedOnly" hidden>🔓 암호 없는 PDF 로 저장 (원본 사본)</button>
     <button data-c="share" class="wide">PDF 로 보내기 (카톡·메일·삼성 노트…)</button>
     <button data-c="savePdf" class="wide">PDF 로 저장</button>
+    <button data-c="saveAs" class="wide">💾 다른 이름으로 저장</button>
     <button data-c="collab" class="wide editorOnly main">👥 현장에서 함께 쓰기 (최대 4명)</button>
     <button data-c="addPage" class="wide editorOnly">빈 쪽 추가</button>
     <button data-c="delPage" class="wide editorOnly">지금 보는 쪽 지우기</button>
     <button data-c="move" class="wide">폴더 옮기기</button>
     <button data-c="rename" class="wide homeOnly">이름 바꾸기</button>
     <button data-c="delete" class="wide danger">노트 지우기</button>
+    <button data-c="cancel" class="wide ghost">닫기</button>
+  </div>
+</div>
+
+<!-- 다른 이름으로 저장 -->
+<div id="saveAsSheet" class="sheet" hidden>
+  <div class="box">
+    <div class="title">💾 다른 이름으로 저장</div>
+    <input id="saveAsName" maxlength="80" placeholder="새 이름" autocomplete="off">
+    <button data-c="copy" class="wide main">📒 모아노트 안에 사본 노트로 (필기 포함)</button>
+    <button data-c="pdf" class="wide">📄 PDF 파일로 저장 (필기 포함)</button>
+    <button data-c="orig" id="saveAsOrig" class="wide" hidden>📐 원본 도면 파일로 저장</button>
+    <button data-c="dxf" id="saveAsDxf" class="wide" hidden>📐 DXF 도면으로 바꿔 저장 (.dxf)</button>
+    <button data-c="hwp" id="saveAsHwp" class="wide" hidden>📝 HWP 파일로 저장</button>
+    <p class="muted small">원본 도면 · HWP 파일에는 펜 필기가 들어가지 않아요 (필기까지 담으려면 PDF). 파일로 저장하면 저장할 폴더를 고를 수 있어요.</p>
     <button data-c="cancel" class="wide ghost">닫기</button>
   </div>
 </div>

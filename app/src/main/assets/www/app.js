@@ -304,7 +304,9 @@ async function importBytes(bytes, name, mime) {
       const fmt = (bytes[0] === 0x50 && bytes[1] === 0x4b) || /\.hwpx$/i.test(name || '') ? 'hwpx' : 'hwp';
       orig = { blob: await putBlob(new Blob([bytes])), name: name || `${title}.${fmt}`, fmt };
     }
-    const n = await createNote('blank', { title, kind, pages, source: name, orig });
+    // 캐드 도면은 원본 파일도 보관 → "다른 이름으로 저장" 에서 원본(.dwg·.dxf)으로 다시 저장
+    const src = (kind === 'dxf' || kind === 'dwg') ? { blob: await putBlob(new Blob([bytes])), name: name || `${title}.${kind}`, ext: kind } : null;
+    const n = await createNote('blank', { title, kind, pages, source: name, orig, src });
     await saveNote(n, true);
     toast(`${pages.length}쪽을 가져왔어요 · 펜으로 써 보세요`);
     return n;
@@ -1278,6 +1280,7 @@ onTap($('noteMenu'), async (e) => {
       toast('옮겼어요');
       break;
     }
+    case 'saveAs': openSaveAs(n); break;
     case 'rename': {
       const name = await ask({ title: '노트 이름', value: n.title });
       if (name === null || !name.trim()) return;
@@ -1291,6 +1294,7 @@ onTap($('noteMenu'), async (e) => {
       if (n.thumb) await dbDel('blobs', n.thumb);
       if (n.orig) await dbDel('blobs', n.orig.blob);
       if (n.unlocked) await dbDel('blobs', n.unlocked.blob);
+      if (n.src) await dbDel('blobs', n.src.blob);
       await dbDel('notes', n.id);
       H.notes = H.notes.filter((x) => x.id !== n.id);
       if (E.note && E.note.id === n.id) { E.note = null; E.saveTimer && clearTimeout(E.saveTimer); E.saveTimer = 0; await closeNote(); }
@@ -1353,7 +1357,7 @@ function buildPdf(pages) {
   return out;
 }
 let savingPdf = false;
-async function exportPdf(n, target) {
+async function exportPdf(n, target, asName) {
   if (!n) return;
   if (E.note && E.note.id === n.id) await flushSave();
   const pages = [];
@@ -1367,7 +1371,7 @@ async function exportPdf(n, target) {
   } catch (e) { busy(false); toast(`PDF 를 만들지 못했어요: ${String(e.message || e)}`, 4000); return; }
   busy(false);
   const bytes = buildPdf(pages);
-  const name = `${(n.title || '노트').replace(/[\\/:*?"<>|]/g, '_')}.pdf`;
+  const name = `${safeName(asName || n.title || '노트')}.pdf`;
   if (host && target === 'share') { host.sharePdf(bytesToBase64(bytes), name); return; }
   if (host) { savingPdf = true; host.saveFile(bytesToBase64(bytes), name, 'application/pdf'); return; }
   const a = document.createElement('a');
@@ -1496,13 +1500,13 @@ async function saveUnlocked(n) {
   toast(`저장했어요: ${name}`);
 }
 
-async function saveHwp(n) {
+async function saveHwp(n, asName) {
   if (!n || !n.orig) return;
   if (HW.applying) await HW.applying;
   const blob = (await dbGet('blobs', n.orig.blob))?.blob;
   if (!blob) { toast('원본 HWP 를 찾지 못했어요', 4000); return; }
   const fmt = n.orig.fmt || 'hwp';
-  const name = `${(n.title || '문서').replace(/[\\/:*?"<>|]/g, '_')}.${fmt}`;
+  const name = `${safeName(asName || n.title || '문서')}.${fmt}`;
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (host) { host.saveFile(bytesToBase64(bytes), name, HWP_MIME[fmt]); return; }
   const a = document.createElement('a');
@@ -1511,6 +1515,81 @@ async function saveHwp(n) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast(`저장했어요: ${name}`);
 }
+
+// ---------- 다른 이름으로 저장 ----------
+const safeName = (t) => String(t).trim().replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || '노트';
+const CAD_MIME = { dwg: 'image/vnd.dwg', dxf: 'image/vnd.dxf' };
+function saveBytes(bytes, name, mime) {
+  if (host) { host.saveFile(bytesToBase64(bytes), name, mime); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast(`저장했어요: ${name}`);
+}
+let saveAsNote = null;
+function openSaveAs(n) {
+  saveAsNote = n;
+  $('saveAsName').value = n.title || '';
+  const ext = n.src ? n.src.ext : '';
+  $('saveAsOrig').hidden = !n.src;
+  $('saveAsOrig').textContent = `📐 원본 도면 파일로 저장 (.${ext})`;
+  $('saveAsDxf').hidden = !(n.src && n.src.ext === 'dwg');
+  $('saveAsHwp').hidden = !n.orig;
+  $('saveAsHwp').textContent = `📝 HWP 파일로 저장 (.${(n.orig && n.orig.fmt) || 'hwp'})`;
+  $('saveAsSheet').hidden = false;
+}
+/** 모아노트 안에 사본 노트 만들기: 쪽 그림도 따로 복사 (한쪽을 지워도 다른 쪽은 그대로) */
+async function copyNote(n, title) {
+  if (E.note && E.note.id === n.id) await flushSave();
+  busy(true, '사본 만드는 중…');
+  try {
+    const dup = async (id) => { if (!id) return id; const r = await dbGet('blobs', id); return r ? putBlob(r.blob) : id; };
+    const pages = clone(n.pages);
+    for (const p of pages) { p.id = uid(); if (p.bg.blob) p.bg.blob = await dup(p.bg.blob); }
+    const extra = { title, kind: n.kind, pages, source: n.source, folderId: n.folderId };
+    if (n.orig) extra.orig = { ...n.orig, blob: await dup(n.orig.blob) };
+    if (n.src) extra.src = { ...n.src, blob: await dup(n.src.blob) };
+    if (n.unlocked) extra.unlocked = { ...n.unlocked, blob: await dup(n.unlocked.blob) };
+    const c = await createNote(n.tpl || 'blank', extra);
+    await saveNote(c, true);
+    return c;
+  } finally { busy(false); }
+}
+onTap($('saveAsSheet'), async (e) => {
+  const sheet = $('saveAsSheet'), b = e.target.closest('button');
+  if (e.target === sheet || (b && b.dataset.c === 'cancel')) { sheet.hidden = true; return; }
+  if (!b || !b.dataset.c) return;
+  const n = saveAsNote, name = safeName($('saveAsName').value || n.title);
+  sheet.hidden = true;
+  try {
+    switch (b.dataset.c) {
+      case 'copy': {
+        const c = await copyNote(n, name);
+        toast(`"${name}" 사본을 만들었어요`);
+        if (E.note) await closeNote();
+        renderGrid(); openNote(c.id);
+        break;
+      }
+      case 'pdf': exportPdf(n, 'save', name); break;
+      case 'hwp': saveHwp(n, name); break;
+      case 'orig': {
+        const r = await dbGet('blobs', n.src.blob);
+        if (!r) { toast('원본 도면을 찾지 못했어요', 4000); return; }
+        saveBytes(new Uint8Array(await r.blob.arrayBuffer()), `${name}.${n.src.ext}`, CAD_MIME[n.src.ext]);
+        break;
+      }
+      case 'dxf': {
+        const r = await dbGet('blobs', n.src.blob);
+        if (!r) { toast('원본 도면을 찾지 못했어요', 4000); return; }
+        busy(true, 'DXF 로 바꾸는 중…');
+        try { saveBytes(await dwgToDxf(new Uint8Array(await r.blob.arrayBuffer())), `${name}.dxf`, CAD_MIME.dxf); } finally { busy(false); }
+        break;
+      }
+      default:
+    }
+  } catch (err) { toast(`저장하지 못했어요: ${String(err.message || err)}`, 5000); }
+});
 
 // ---------- 소리로 읽기 (기호 건너뛰기) ----------
 // 화살표·글머리표·네모·별·이모지 같은 기호는 "오른쪽 화살표"처럼 읽지 않고 잠깐 쉬었다가 다음 글을 읽음
@@ -2107,7 +2186,7 @@ window.moaApp = {
   handleBack() {
     if (HW.frame) { const app = HW.frame.contentWindow.hwpApp; if (app && app.ready) app.handleBack(); else closeHwpEditor(); return; }
     if (!$('readBar').hidden) { readerClose(); return; }
-    for (const id of ['askSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
+    for (const id of ['askSheet', 'saveAsSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
     if (E.note) { closeNote(); return; }
     if (H.query) { $('search').value = ''; H.query = ''; renderGrid(); return; }
     if (host) host.exit();
