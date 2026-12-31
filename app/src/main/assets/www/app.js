@@ -778,6 +778,7 @@ function drawTemplate(g, t, w, h) {
 }
 /** 획 하나: 펜은 필압에 따라 굵기가 바뀌고, 형광펜은 반투명 고정 굵기 */
 function drawStroke(g, s) {
+  if (s.dmg) { drawDamage(g, s); return; }
   const p = s.pts;
   if (!p.length) return;
   g.save();
@@ -856,6 +857,7 @@ async function openNote(id) {
   document.body.classList.toggle('penOnly', E.penOnly);
   $('penOnly').setAttribute('aria-pressed', String(E.penOnly));
   updateUndo();
+  dmgShowTool();
   buildPages();
   $('pages').scrollTop = 0;
 }
@@ -937,6 +939,7 @@ function releasePageEl(i) {
   pe.bg.width = 0; pe.ink.width = 0; pe.drawn = false; // 멀리 있는 쪽은 메모리를 놓아 줌
 }
 function redrawInk(i) {
+  if (dmgNumber(E.note)) { if ($('dmgTool').hidden) dmgShowTool(); E.els.forEach((x, k) => { if (k !== i && x.drawn) redrawInk(k); }); } // 손상 번호가 바뀌면 다른 쪽도 다시
   const pe = E.els[i], pg = E.note.pages[i];
   if (!pe || !pe.ink.width) return;
   const k = pe.ink.width / pg.w;
@@ -966,6 +969,10 @@ function setTool(t) {
 function buildPenBar() {
   const bar = $('penBar'), t = E.tool;
   if (t === 'text') { bar.innerHTML = '<span class="hint">글자를 넣을 곳을 누르세요 · 쓴 글자를 누르면 고칠 수 있어요</span>'; return; }
+  if (t === 'dmg') {
+    bar.innerHTML = `<button class="dl" data-dlist="1">📋 물량표·보고서</button><span class="vsep"></span>${Object.entries(DMG).map(([k, x]) => `<button class="dt${k === D.type ? ' on' : ''}" style="--c:${x.color}" data-dt="${k}">${x.name}</button>`).join('')}`;
+    return;
+  }
   if (t === 'scroll') { bar.innerHTML = '<span class="hint">손가락으로 쪽을 넘겨 보세요 (그려지지 않아요)</span>'; return; }
   const pal = PALETTE[t], st = E.style[t];
   let html = pal.colors.map((c) => `<button class="pc${c === st.color ? ' on' : ''}" style="--c:${c}" data-color="${c}" aria-label="색"></button>`).join('');
@@ -992,6 +999,8 @@ onTap($('tools'), (e) => {
 onTap($('penBar'), (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.dataset.dlist) { dmgOpenList(E.note); return; }
+  if (b.dataset.dt) { D.type = b.dataset.dt; buildPenBar(); return; }
   const st = E.style[E.tool];
   if (b.dataset.color) st.color = b.dataset.color;
   if (b.dataset.w) st.width = +b.dataset.w;
@@ -1023,6 +1032,11 @@ function onDown(e) {
   const p = E.pointers.get(e.pointerId);
   checkpoint(i);
   if (E.tool === 'eraser') { p.erased = 0; eraseAt(i, pt(e, e.currentTarget)); return; }
+  if (E.tool === 'dmg') {
+    p.stroke = { tool: 'dmg', color: DMG[D.type].color, width: 2.4, pts: [pt(e, e.currentTarget)], dmg: { type: D.type } };
+    E.note.pages[i].strokes.push(p.stroke);
+    return;
+  }
   const st = E.style[E.tool];
   p.stroke = { tool: E.tool, color: st.color, width: st.width, pts: [pt(e, e.currentTarget)] };
   E.note.pages[i].strokes.push(p.stroke);
@@ -1057,6 +1071,7 @@ function onUp(e) {
   const p = E.pointers.get(e.pointerId);
   E.pointers.delete(e.pointerId);
   if (!p) return;
+  if (p.stroke && p.stroke.dmg) { dmgUp(p.page, p.stroke); return; }
   if (p.stroke || (p.erased > 0)) scheduleSave();
   else if (p.erased === 0) E.undo.pop(), updateUndo(); // 지운 게 없으면 되돌리기 기록도 뺌
 }
@@ -1260,6 +1275,7 @@ async function saveNote(n, withThumb = false) {
 }
 async function makeThumb(n) {
   try {
+    dmgNumber(n);
     const c = await renderPageTo(n.pages[0], 300 / n.pages[0].w);
     const old = n.thumb;
     n.thumb = await putBlob(await canvasBlob(c, 'image/jpeg', 0.8));
@@ -1275,6 +1291,8 @@ function openNoteMenu(n) {
   $('noteMenuTitle').textContent = n.title || '노트';
   for (const b of $('noteMenu').querySelectorAll('.hwpOnly')) b.hidden = !n.orig;
   for (const b of $('noteMenu').querySelectorAll('.unlockedOnly')) b.hidden = !n.unlocked;
+  $('dmgToggle').textContent = dmgOn ? '🔧 손상 조사 도구 끄기' : '🔧 손상 조사 도구 켜기 (균열·백태·박락…)';
+  for (const b of $('noteMenu').querySelectorAll('.dmgOnly')) b.hidden = !dmgHas(n);
   $('noteMenu').hidden = false;
 }
 onTap($('noteMenuBtn'), async () => { await flushSave(); openNoteMenu(E.note); });
@@ -1302,6 +1320,14 @@ onTap($('noteMenu'), async (e) => {
       break;
     }
     case 'saveAs': openSaveAs(n); break;
+    case 'dmgTool':
+      dmgOn = !dmgOn;
+      try { localStorage.setItem('moa.dmg', dmgOn ? '1' : '0'); } catch { /* 무시 */ }
+      dmgShowTool();
+      if (dmgOn) { setTool('dmg'); toast('손상 종류를 고르고 도면 위 손상을 따라 그어 주세요', 4000); }
+      else toast(dmgHas(E.note) ? '이 노트에는 손상 표시가 있어서 도구가 계속 보여요' : '손상 도구를 숨겼어요');
+      break;
+    case 'dmgList': dmgOpenList(n); break;
     case 'rename': {
       const name = await ask({ title: '노트 이름', value: n.title });
       if (name === null || !name.trim()) return;
@@ -1382,6 +1408,7 @@ async function exportPdf(n, target, asName) {
   if (!n) return;
   if (E.note && E.note.id === n.id) await flushSave();
   const pages = [];
+  dmgNumber(n);
   try {
     for (let i = 0; i < n.pages.length; i++) {
       busy(true, `PDF 만드는 중… ${i + 1} / ${n.pages.length}`);
@@ -1567,7 +1594,7 @@ async function copyNote(n, title) {
   try {
     const dup = async (id) => { if (!id) return id; const r = await dbGet('blobs', id); return r ? putBlob(r.blob) : id; };
     const pages = clone(n.pages);
-    for (const p of pages) { p.id = uid(); if (p.bg.blob) p.bg.blob = await dup(p.bg.blob); }
+    for (const p of pages) { p.id = uid(); for (const s of p.strokes) if (s.dmg) s.dmg.key = uid(); if (p.bg.blob) p.bg.blob = await dup(p.bg.blob); }
     const extra = { title, kind: n.kind, pages, source: n.source, folderId: n.folderId };
     if (n.orig) extra.orig = { ...n.orig, blob: await dup(n.orig.blob) };
     if (n.src) extra.src = { ...n.src, blob: await dup(n.src.blob) };
@@ -1780,6 +1807,268 @@ $('infoSheet').addEventListener('click', async (e) => {
 });
 
 // ---------- 안드로이드 앱과 주고받는 함수 ----------
+// ---------- 손상 표시 (시설물 외관조사 · 시험판) ----------
+// 손상 하나 = 획 하나 + s.dmg {key, at, rev, type, w, l, b, n, part, memo}. 획이라서 함께 쓰기·되돌리기·지우개·PDF 가 그대로 됨.
+// 고칠 때는 id 를 새로 붙임 (함께 쓰기가 "지움 + 더함"으로 보냄). 번호는 저장하지 않고 표시한 시각 순서로 매김 → 여럿이 동시에 표시해도 겹치지 않음
+const DMG = {
+  crack: { name: '균열', color: '#dc2626', line: true },
+  map: { name: '망상균열', color: '#be185d' },
+  efflo: { name: '백태', color: '#2563eb' },
+  spall: { name: '박락', color: '#ea580c' },
+  scale: { name: '박리', color: '#a16207' },
+  rebar: { name: '철근노출', color: '#7c3aed' },
+  leak: { name: '누수', color: '#0891b2' },
+  etc: { name: '기타', color: '#4b5563' },
+};
+const DMG_PARTS = ['바닥판', '거더', '가로보', '교대', '교각', '받침', '신축이음', '난간'];
+const D = { type: 'crack', part: '', num: new Map(), key: null, isNew: false, listNote: null };
+const dmgType = (d) => DMG[d.type] || DMG.etc;
+const dmgHas = (n) => !!n && n.pages.some((p) => p.strokes.some((s) => s.dmg));
+let dmgOn = false;
+try { dmgOn = localStorage.getItem('moa.dmg') === '1'; } catch { /* 무시 */ }
+/** 손상 도구는 켠 사람에게만, 또는 손상 표시가 있는 노트에서 보임 */
+function dmgShowTool() {
+  const on = dmgOn || dmgHas(E.note);
+  $('dmgTool').hidden = !on;
+  if (!on && E.tool === 'dmg') setTool('pen');
+}
+/** 노트의 손상 목록 (번호 순서) */
+function dmgList(n) {
+  const out = [];
+  n.pages.forEach((p, i) => { for (const s of p.strokes) if (s.dmg && s.dmg.key) out.push({ i, s, d: s.dmg }); });
+  out.sort((a, b) => a.d.at - b.d.at || (a.d.key < b.d.key ? -1 : 1));
+  out.forEach((x, k) => { x.no = k + 1; });
+  return out;
+}
+/** 번호를 다시 매김. 바뀐 번호가 있으면 true */
+function dmgNumber(n) {
+  let changed = false;
+  for (const x of dmgList(n)) if (D.num.get(x.d.key) !== x.no) { D.num.set(x.d.key, x.no); changed = true; }
+  return changed;
+}
+/** 물량: 선 손상은 길이×개소 (m), 면 손상은 가로×세로×개소 (㎡). 덜 넣었으면 null */
+function dmgQty(d) {
+  const v = dmgType(d).line ? d.l : d.b && d.l ? d.b * d.l : 0;
+  return v > 0 ? Math.round((v * (d.n || 1) + 1e-9) * 100) / 100 : null;
+}
+const dmgUnit = (d) => (dmgType(d).line ? 'm' : '㎡');
+function dmgSize(d) {
+  if (dmgType(d).line) return [d.w ? `${d.w}mm` : '', d.l ? `${d.l}m` : ''].filter(Boolean).join('×');
+  return d.b && d.l ? `${d.b}×${d.l}m` : '';
+}
+function dmgSums(list) {
+  const m = new Map();
+  for (const x of list) {
+    const r = m.get(x.d.type) || { d: x.d, cnt: 0, ea: 0, sum: 0, miss: 0 };
+    const q = dmgQty(x.d);
+    r.cnt += 1; r.ea += x.d.n || 1; if (q == null) r.miss += 1; else r.sum += q;
+    m.set(x.d.type, r);
+  }
+  return Object.keys(DMG).filter((k) => m.has(k)).map((k) => m.get(k));
+}
+function drawDamage(g, s) {
+  const p = s.pts, T = dmgType(s.dmg);
+  if (!p.length) return;
+  g.save();
+  g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = T.color; g.lineWidth = 2.4;
+  g.beginPath(); g.moveTo(p[0][0], p[0][1]);
+  for (let i = 1; i < p.length; i++) g.lineTo(p[i][0], p[i][1]);
+  if (!T.line) { g.closePath(); g.globalAlpha = 0.16; g.fillStyle = T.color; g.fill(); g.globalAlpha = 1; }
+  g.stroke();
+  if (s.dmg.key) { // 번호 동그라미 + 종류·크기
+    const top = p.reduce((a, q) => (q[1] < a[1] ? q : a), p[0]);
+    const txt = [T.name, dmgSize(s.dmg), s.dmg.n > 1 ? `${s.dmg.n}개소` : ''].filter(Boolean).join(' ');
+    const no = String(D.num.get(s.dmg.key) || '');
+    g.font = 'bold 13px "Noto Sans KR", sans-serif'; g.textBaseline = 'middle';
+    const full = 26 + g.measureText(txt).width, W = g.canvas.width / (g.getTransform().a || 1);
+    const x = Math.max(12, Math.min(top[0], W - full)), y = Math.max(14, top[1] - 15);
+    g.fillStyle = T.color; g.beginPath(); g.arc(x, y, 10, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = `bold ${no.length > 2 ? 9 : 12}px sans-serif`; g.fillText(no, x, y + 0.5);
+    g.textAlign = 'left'; g.font = 'bold 13px "Noto Sans KR", sans-serif';
+    g.lineWidth = 3.5; g.strokeStyle = '#fff'; g.strokeText(txt, x + 14, y); g.fillStyle = T.color; g.fillText(txt, x + 14, y);
+  }
+  g.restore();
+}
+/** 그 자리에 있는 손상 (선 가까이, 또는 면 안쪽) */
+function dmgAt(i, [x, y]) {
+  const near = (s) => s.pts.some((q, k) => { const a = s.pts[k - 1] || q; return distSeg(x, y, a[0], a[1], q[0], q[1]) < 14; });
+  const inside = (s) => {
+    let c = false; const p = s.pts;
+    for (let a = 0, b = p.length - 1; a < p.length; b = a++) if ((p[a][1] > y) !== (p[b][1] > y) && x < ((p[b][0] - p[a][0]) * (y - p[a][1])) / (p[b][1] - p[a][1]) + p[a][0]) c = !c;
+    return c;
+  };
+  const list = E.note.pages[i].strokes.filter((s) => s.dmg && s.dmg.key).reverse();
+  return list.find(near) || list.find((s) => !dmgType(s.dmg).line && inside(s)) || null;
+}
+/** 손상 도구로 펜을 뗐을 때: 끌었으면 새 손상, 톡 눌렀으면 그 자리의 손상 고치기 */
+function dmgUp(i, s) {
+  const xs = s.pts.map((q) => q[0]), ys = s.pts.map((q) => q[1]);
+  if (Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < 10) {
+    const list = E.note.pages[i].strokes, k = list.indexOf(s);
+    if (k >= 0) list.splice(k, 1);
+    E.undo.pop(); updateUndo(); redrawInk(i);
+    const hit = dmgAt(i, s.pts[0]);
+    if (hit) dmgOpen(hit, false); else toast('손상이 있는 곳을 따라 그어 주세요 · 이미 표시한 손상을 누르면 고칠 수 있어요', 4000);
+    return;
+  }
+  const now = Date.now();
+  Object.assign(s.dmg, { key: uid(), at: now, rev: now, n: 1, part: D.part });
+  redrawInk(i); scheduleSave();
+  dmgOpen(s, true);
+}
+// ---- 크기 넣기 ----
+function dmgOpen(s, isNew) {
+  const d = s.dmg;
+  D.key = d.key; D.isNew = isNew;
+  $('dmgNo').textContent = `손상 ${D.num.get(d.key) || ''}번`;
+  $('dmgTypes').innerHTML = Object.entries(DMG).map(([k, t]) => `<button type="button" data-dt="${k}" style="--c:${t.color}">${t.name}</button>`).join('');
+  $('dmgParts').innerHTML = DMG_PARTS.map((t) => `<button type="button" data-part="${t}">${t}</button>`).join('');
+  for (const [id, k] of [['dmgW', 'w'], ['dmgB', 'b'], ['dmgL', 'l'], ['dmgN', 'n'], ['dmgPart', 'part'], ['dmgMemo', 'memo']]) $(id).value = d[k] || '';
+  $('dmgLater').textContent = isNew ? '크기는 나중에 넣기' : '닫기';
+  dmgPick(d.type);
+  $('toast').classList.remove('show'); // 안내 글이 입력 칸을 가리지 않게
+  $('dmgSheet').hidden = false;
+}
+function dmgPick(type) {
+  $('dmgSheet').dataset.type = type;
+  for (const b of $('dmgTypes').children) b.classList.toggle('on', b.dataset.dt === type);
+  const line = dmgType({ type }).line;
+  $('dmgWBox').hidden = !line; $('dmgBBox').hidden = line;
+  $('dmgLName').textContent = line ? '길이 (m)' : '세로 (m)';
+}
+function dmgFind(key) {
+  if (E.note) for (let i = 0; i < E.note.pages.length; i++) { const k = E.note.pages[i].strokes.findIndex((s) => s.dmg && s.dmg.key === key); if (k >= 0) return { i, k }; }
+  return null;
+}
+function dmgNum(id, name) {
+  const t = $(id).value.trim().replace(',', '.');
+  if (!t) return 0;
+  const v = Number(t);
+  if (!Number.isFinite(v) || v < 0 || v > 100000) { toast(`${name}에는 숫자만 넣어 주세요`); $(id).focus(); return null; }
+  return v;
+}
+function dmgSave() {
+  const type = $('dmgSheet').dataset.type, line = dmgType({ type }).line;
+  const w = line ? dmgNum('dmgW', '폭') : 0, b = line ? 0 : dmgNum('dmgB', '가로'), l = dmgNum('dmgL', line ? '길이' : '세로'), n = dmgNum('dmgN', '개소');
+  if ([w, b, l, n].includes(null)) return;
+  if (n && !Number.isInteger(n)) { toast('개소에는 1, 2, 3 처럼 넣어 주세요'); return; }
+  const at = dmgFind(D.key);
+  $('dmgSheet').hidden = true;
+  if (!at) { toast('다른 사람이 이 손상을 지웠어요'); return; }
+  if (!D.isNew) checkpoint(at.i);
+  const list = E.note.pages[at.i].strokes, old = list[at.k];
+  D.part = $('dmgPart').value.trim();
+  list[at.k] = { ...old, id: uid(), color: dmgType({ type }).color, dmg: { ...old.dmg, type, w, b, l, n: n || 1, part: D.part, memo: $('dmgMemo').value.trim(), rev: Date.now() } };
+  redrawInk(at.i); scheduleSave();
+}
+onTap($('dmgSheet'), (e) => {
+  const b = e.target.closest('button');
+  if (!b) return; // 바깥을 눌러도 닫지 않음 (장갑 낀 손으로 잘못 눌러 넣던 값이 사라지지 않게)
+  if (b.dataset.dt) dmgPick(b.dataset.dt);
+  else if (b.dataset.part) $('dmgPart').value = b.dataset.part;
+  else if (b.dataset.c === 'save') dmgSave();
+  else if (b.dataset.c === 'later') $('dmgSheet').hidden = true;
+  else if (b.dataset.c === 'del') {
+    $('dmgSheet').hidden = true;
+    const at = dmgFind(D.key);
+    if (!at) return;
+    if (!D.isNew) checkpoint(at.i);
+    E.note.pages[at.i].strokes.splice(at.k, 1);
+    redrawInk(at.i); scheduleSave();
+    toast('손상을 지웠어요 · 되돌리기(↶)로 살릴 수 있어요');
+  }
+});
+// ---- 손상물량표 · 보고서 ----
+const today = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+function dmgOpenList(n) {
+  D.listNote = n;
+  const f = n.dmgInfo || {}, list = dmgList(n);
+  $('dmgBridge').value = f.bridge || n.title || ''; $('dmgWho').value = f.who || myName(); $('dmgDate').value = f.date || today();
+  const miss = list.filter((x) => dmgQty(x.d) == null).length;
+  $('dmgTable').innerHTML = !list.length ? '<p class="muted">아직 표시한 손상이 없어요</p>'
+    : `<table><tr><th>종류</th><th>건수</th><th>물량 합계</th></tr>${dmgSums(list).map((r) => `<tr><td>${dmgType(r.d).name}</td><td>${r.cnt}</td><td>${r.sum.toFixed(2)} ${dmgUnit(r.d)}</td></tr>`).join('')}</table>
+      ${miss ? `<p class="dmgMiss">크기를 넣지 않은 손상이 ${miss}건 있어요 (합계에서 빠져 있어요)</p>` : ''}
+      <table class="rows"><tr><th>번호</th><th>종류</th><th>부재·위치</th><th>크기</th><th>물량</th></tr>${list.map((x) => `<tr data-key="${esc(x.d.key)}"><td>${x.no}</td><td>${dmgType(x.d).name}</td><td>${esc(x.d.part || '')}</td><td>${esc(dmgSize(x.d))}${x.d.n > 1 ? ` ×${x.d.n}` : ''}</td><td>${dmgQty(x.d) == null ? '미입력' : `${dmgQty(x.d).toFixed(2)} ${dmgUnit(x.d)}`}</td></tr>`).join('')}</table>`;
+  for (const b of $('dmgListSheet').querySelectorAll('.needs')) b.disabled = !list.length;
+  $('toast').classList.remove('show');
+  $('dmgListSheet').hidden = false;
+}
+function dmgInfo() {
+  const n = D.listNote;
+  n.dmgInfo = { bridge: $('dmgBridge').value.trim(), who: $('dmgWho').value.trim(), date: $('dmgDate').value.trim() };
+  saveNote(n);
+  return n.dmgInfo;
+}
+const dmgRow = (x) => [x.no, `${x.i + 1}`, x.d.part || '', dmgType(x.d).name, x.d.w || '', x.d.b || '', x.d.l || '', x.d.n || 1, dmgQty(x.d) == null ? '미입력' : dmgQty(x.d).toFixed(2), dmgUnit(x.d), x.d.memo || ''];
+const DMG_HEAD = ['번호', '쪽', '부재·위치', '손상 종류', '폭(mm)', '가로(m)', '길이·세로(m)', '개소', '물량', '단위', '메모'];
+/** 엑셀에서 바로 열리는 표 (CSV). 글자가 수식으로 바뀌지 않게 막음 */
+function dmgCsv(n, f) {
+  const q = (v) => { let t = String(v); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(t)) t = `'${t}`; return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const list = dmgList(n), rows = [['손상물량표'], ['시설물', f.bridge], ['점검자', f.who], ['점검일', f.date], [], DMG_HEAD, ...list.map(dmgRow), [], ['종류별 합계'], ['손상 종류', '건수', '개소', '물량', '단위', '크기 미입력'],
+    ...dmgSums(list).map((r) => [dmgType(r.d).name, r.cnt, r.ea, r.sum.toFixed(2), dmgUnit(r.d), r.miss])];
+  return new TextEncoder().encode(`\ufeff${rows.map((r) => r.map(q).join(',')).join('\r\n')}\r\n`);
+}
+/** 보고서: 요약 → 손상이 있는 도면 쪽 → 손상물량표 */
+async function dmgReport(n, f) {
+  dmgNumber(n);
+  const list = dmgList(n), W = 794, HH = 1123, K = 2, M = 48, out = [];
+  const add = async (c, w, h) => out.push({ jpeg: new Uint8Array(await (await canvasBlob(c, 'image/jpeg', 0.9)).arrayBuffer()), pxW: c.width, pxH: c.height, ptW: w * 0.75, ptH: h * 0.75 });
+  const sheet = () => { const c = document.createElement('canvas'); c.width = W * K; c.height = HH * K; const g = c.getContext('2d'); g.scale(K, K); g.fillStyle = '#fff'; g.fillRect(0, 0, W, HH); g.textBaseline = 'middle'; return { c, g }; };
+  const text = (g, t, x, y, size = 13, bold = false, max = 0) => {
+    g.font = `${bold ? 'bold ' : ''}${size}px "Noto Sans KR", sans-serif`; g.fillStyle = '#111827';
+    let s = String(t); if (max && g.measureText(s).width > max) { while (s && g.measureText(`${s}…`).width > max) s = s.slice(0, -1); s += '…'; }
+    g.fillText(s, x, y);
+  };
+  const row = (g, cells, widths, y, h, head) => {
+    let x = M; g.lineWidth = 0.8; g.strokeStyle = '#6b7280';
+    cells.forEach((t, k) => { if (head) { g.fillStyle = '#e5e7eb'; g.fillRect(x, y, widths[k], h); } g.strokeRect(x, y, widths[k], h); text(g, t, x + 5, y + h / 2, 11.5, head, widths[k] - 9); x += widths[k]; });
+  };
+  { // 요약
+    const { c, g } = sheet();
+    text(g, '손상 조사 보고서', M, 80, 28, true);
+    let y = 125;
+    for (const [a, b] of [['시설물', f.bridge], ['점검자', f.who], ['점검일', f.date], ['손상 건수', `${list.length}건`]]) { row(g, [a, b], [120, 578], y, 30, false); y += 30; }
+    y += 40; text(g, '종류별 손상 물량', M, y, 17, true); y += 20;
+    const w = [170, 110, 110, 160, 148];
+    row(g, ['손상 종류', '건수', '개소', '물량 합계', '크기 미입력'], w, y, 28, true); y += 28;
+    for (const r of dmgSums(list)) { row(g, [dmgType(r.d).name, r.cnt, r.ea, `${r.sum.toFixed(2)} ${dmgUnit(r.d)}`, r.miss ? `${r.miss}건` : ''], w, y, 28, false); y += 28; }
+    text(g, '물량 = 균열은 길이×개소(m), 그 밖은 가로×세로×개소(㎡). 크기를 넣지 않은 손상은 합계에서 빠져 있습니다.', M, y + 24, 11);
+    await add(c, W, HH);
+  }
+  for (const i of [...new Set(list.map((x) => x.i))].sort((a, b) => a - b)) {
+    busy(true, `보고서 만드는 중… 도면 ${i + 1}쪽`);
+    const pg = n.pages[i], c = await renderPageTo(pg, BG_W / pg.w);
+    await add(c, pg.w, pg.h);
+  }
+  const w = [36, 28, 126, 66, 54, 54, 88, 38, 54, 34, 120], per = 34;
+  for (let k = 0; k < list.length; k += per) {
+    const { c, g } = sheet();
+    text(g, `손상물량표${list.length > per ? ` (${k / per + 1}/${Math.ceil(list.length / per)})` : ''}`, M, 60, 20, true);
+    let y = 85; row(g, DMG_HEAD, w, y, 28, true); y += 28;
+    for (const x of list.slice(k, k + per)) { row(g, dmgRow(x), w, y, 28, false); y += 28; }
+    await add(c, W, HH);
+  }
+  return buildPdf(out);
+}
+onTap($('dmgListSheet'), async (e) => {
+  const sheet = $('dmgListSheet'), b = e.target.closest('button'), tr = e.target.closest('tr[data-key]'), n = D.listNote;
+  if (tr && E.note === n) {
+    const at = dmgFind(tr.dataset.key);
+    if (at) { dmgInfo(); sheet.hidden = true; const s = n.pages[at.i].strokes[at.k]; E.els[at.i].el.scrollIntoView({ block: 'start' }); $('pages').scrollTop += (s.pts[0][1] - 150) * E.scale; dmgOpen(s, false); }
+    return;
+  }
+  if (e.target === sheet || (b && b.dataset.c === 'cancel')) { dmgInfo(); sheet.hidden = true; return; }
+  if (!b || b.disabled || !b.dataset.c) return;
+  const f = dmgInfo(), base = safeName(f.bridge || n.title || '노트');
+  sheet.hidden = true;
+  if (b.dataset.c === 'csv') { saveBytes(dmgCsv(n, f), `${base}_손상물량표.csv`, 'text/csv'); return; }
+  busy(true, '보고서 만드는 중…');
+  try {
+    const bytes = await dmgReport(n, f), name = `${base}_손상조사보고서.pdf`;
+    if (b.dataset.c === 'send' && host && host.sharePdf) host.sharePdf(bytesToBase64(bytes), name); else saveBytes(bytes, name, 'application/pdf');
+  } catch (err) { toast(`보고서를 만들지 못했어요: ${String(err.message || err)}`, 5000); } finally { busy(false); }
+});
+
 // ---------- 현장에서 함께 쓰기 (최대 4명) ----------
 // 통로 두 가지, 주고받는 내용은 같음:
 //  - 📡 근처 휴대폰끼리 직접 (Google Nearby: 블루투스·와이파이 직접 연결, 인터넷·서버 없음). 방을 연 휴대폰이 가운데서 전달
@@ -1862,7 +2151,15 @@ function applyPg(m) {
   const patch = (pg, live) => {
     if (!pg || pg.id !== m.id) return;
     if (m.del && m.del.length) { const d = new Set(m.del); pg.strokes = pg.strokes.filter((s) => !d.has(s.id)); }
-    for (const s of m.add || []) if (!pg.strokes.some((x) => x.id === s.id)) pg.strokes.push(live ? s : clone(s));
+    for (const s of m.add || []) {
+      if (pg.strokes.some((x) => x.id === s.id)) continue;
+      if (s.dmg && s.dmg.key) { // 같은 손상을 둘이 동시에 고쳤으면 나중에 고친 것 하나만 남김 (물량이 두 번 세어지지 않게)
+        const o = pg.strokes.find((x) => x.dmg && x.dmg.key === s.dmg.key);
+        if (o && (o.dmg.rev > s.dmg.rev || (o.dmg.rev === s.dmg.rev && o.id > s.id))) continue;
+        if (o) pg.strokes = pg.strokes.filter((x) => x !== o);
+      }
+      pg.strokes.push(live ? s : clone(s));
+    }
     for (const t of m.tset || []) {
       if (live && t.id === focused) continue; // 내가 고치고 있는 글자 상자는 내 것이 이김
       const old = pg.texts.find((x) => x.id === t.id);
@@ -2210,7 +2507,7 @@ window.moaApp = {
   handleBack() {
     if (HW.frame) { const app = HW.frame.contentWindow.hwpApp; if (app && app.ready) app.handleBack(); else closeHwpEditor(); return; }
     if (!$('readBar').hidden) { readerClose(); return; }
-    for (const id of ['askSheet', 'saveAsSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
+    for (const id of ['askSheet', 'dmgSheet', 'dmgListSheet', 'saveAsSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
     if (E.note) { closeNote(); return; }
     if (H.query) { $('search').value = ''; H.query = ''; renderGrid(); return; }
     if (host) host.exit();
