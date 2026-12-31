@@ -2186,7 +2186,7 @@ const C = {
   on: false, mode: '', state: '', self: '', hub: '', peers: [], roster: null,
   noteId: null, shareId: null, has: false, holders: new Set(), pin: '', room: '', addr: '',
   synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), lastJoin: 0, nth: 0, joinT: 0,
-  found: [], timer: 0, from: 'editor', pendingFull: null, joinPin: '',
+  found: [], timer: 0, from: 'editor', view: '', pick: '', roomIn: '', pendingFull: null, joinPin: '',
 };
 const myName = () => { try { return localStorage.getItem('moa.myName') || ''; } catch { return ''; } };
 function collabNote() {
@@ -2564,9 +2564,14 @@ async function copyText(v) {
 /** 받은 초대 글을 통째로 붙여 넣으면 주소와 방 번호로 나눔 */
 function collabPaste(el) {
   const m = /([\w.-]+:\d{2,5}(?:#[0-9A-Za-z-]+)?)[\s\S]*?방 번호\D*(\d{6})/.exec(el.value);
-  if (m) { el.value = m[1]; $('collabRoom').value = m[2]; }
+  if (m) { el.value = m[1]; C.roomIn = m[2]; if ($('collabRoom')) $('collabRoom').value = m[2]; }
 }
-document.addEventListener('input', (e) => { if (e.target.id === 'collabAddr') collabPaste(e.target); });
+document.addEventListener('input', (e) => { 
+  if (e.target.id === 'collabRoom') C.roomIn = e.target.value;
+  if (e.target.id !== 'collabAddr') return;
+  collabPaste(e.target);
+  try { localStorage.setItem('moa.collabAddr', e.target.value.trim()); } catch { /* 무시 */ }
+});
 async function collabJoinLan() {
   const name = await ensureName(); if (!name) return;
   const addr = $('collabAddr').value.trim(), room = $('collabRoom').value.trim();
@@ -2639,8 +2644,8 @@ function collabUI() {
   else if (C.on) {
     const how = C.mode === 'lan' ? `💻 PC 서버 ${esc(C.addr)}` : '📡 근처 휴대폰끼리 직접';
     h += `<p>${how} · <b>${C.state === 'connected' || C.peers.length ? '연결됨' : C.mode === 'nearbyHost' ? '방 열림 · 들어오기를 기다리는 중' : '연결하는 중…'}</b></p>`;
-    if (C.mode === 'nearbyHost') h += `<div class="pin">방 번호 <b>${C.pin}</b></div><p class="muted small">함께 쓸 사람: 모아노트 ＋ → 👥 함께 쓰기 참여 → 근처 방 찾기 → 이 방을 누르고 위 번호를 넣어요</p>`;
-    if (C.mode === 'lan') h += `<div class="pin">방 번호 <b>${C.room}</b></div><p class="muted small">함께 쓸 사람: ${C.addr.includes('#') ? '' : '같은 와이파이에서 '}모아노트 ＋ → 👥 함께 쓰기 참여 → PC 서버 에 주소 <b style="word-break:break-all">${esc(C.addr)}</b> 와 위 방 번호를 넣어요</p><button data-c="invite" class="wide">📋 주소와 방 번호 복사 (문자·카톡으로 보내기)</button>`;
+    if (C.mode === 'nearbyHost') h += `<div class="pin">방 번호 <b>${C.pin}</b></div><p class="muted small">함께 쓸 사람: 모아노트 ＋ → 👥 함께 쓰기 → 방에 들어가기 → 근처 방 찾기 → 이 방을 누르고 위 번호를 넣어요</p>`;
+    if (C.mode === 'lan') h += `<div class="pin">방 번호 <b>${C.room}</b></div><p class="muted small">함께 쓸 사람: ${C.addr.includes('#') ? '' : '같은 와이파이에서 '}모아노트 ＋ → 👥 함께 쓰기 → 방에 들어가기 → PC 서버 에 주소 <b style="word-break:break-all">${esc(C.addr)}</b> 와 위 방 번호를 넣어요</p><button data-c="invite" class="wide">📋 주소와 방 번호 복사 (문자·카톡으로 보내기)</button>`;
     if (!C.has) h += `<p class="muted">${C.pendingFull ? `쪽 그림 받는 중… (남은 ${C.wantBlobs.size}장)` : '노트를 받는 중…'}</p>`;
     h += `<div class="title sub">함께 쓰는 사람 ${names.length}명</div><div class="peers">${names.map((n) => `<span>${esc(n)}</span>`).join('') || '<span class="muted">아직 없어요</span>'}</div>`;
     h += '<p class="muted small">펜을 떼면 다른 사람 화면에도 바로 나타나요. 글자 상자는 쓰는 대로 보여요.</p>';
@@ -2650,29 +2655,48 @@ function collabUI() {
     h += C.found.length ? C.found.map((f) => `<button data-c="joinEp" data-ep="${esc(f.id)}" class="wide">${esc(f.name)}</button>`).join('') : '<p class="muted">찾는 중… 방을 연 휴대폰이 가까이(10m 안) 있어야 해요. 블루투스·와이파이·위치를 켜 주세요</p>';
     h += '<button data-c="stopFind" class="wide ghost">찾기 그만</button>';
   } else {
-    if (C.from === 'editor' && E.note) {
-      h += '<div class="title sub">이 노트로 방 열기</div>';
-      h += '<button data-c="openNearby" class="wide main">📡 근처 휴대폰과 함께 쓰기</button>';
-      h += '<p class="muted small">인터넷·서버 없이 블루투스·와이파이 직접 연결로 (10m 안팎). 내 휴대폰이 방이 돼요</p>';
+    const tab = (v, label, sub) => `<button data-c="view" data-v="${v}" class="${C.view === v ? 'on' : ''}" aria-pressed="${C.view === v}"><b>${label}</b><span>${sub}</span></button>`;
+    h += `<div class="cv">${tab('new', '🚪 방 새로 열기', '내 노트를 함께 쓰기')}${tab('join', '🙋 방에 들어가기', '다른 사람이 연 방')}</div>`;
+    const addrBox = `<input id="collabAddr" placeholder="PC 서버 주소 (서버 창에 나온 한 줄)" value="${esc(addr)}" inputmode="url" autocomplete="off">`;
+    const addrHelp = '<p class="muted small">PC 에서 moanote-server 를 켜면 창에 주소가 나와요.<br>· 같은 와이파이: <b>192.168…:8765</b><br>· 휴대폰 인터넷(LTE·5G): <b># 뒤 접속 암호까지</b> 한 줄 전부. 내용은 암호화돼요<br>PC 는 전달만 하고 저장하지 않아요</p>';
+    const pick = C.from === 'editor' && E.note ? E.note : H.notes.find((n) => n.id === C.pick);
+    if (C.view === 'new' && !pick) {
+      const list = [...H.notes].sort((a, b) => (b.modified || 0) - (a.modified || 0));
+      h += '<div class="title sub">함께 쓸 노트를 고르세요</div><button data-c="pickNew" class="wide">＋ 빈 노트로 시작</button>';
+      h += `<div class="pickList">${list.map((n) => `<button data-c="pick" data-id="${esc(n.id)}" class="wide">${esc((n.title || '제목 없음') + extOf(n))}</button>`).join('')}</div>`;
+    } else if (C.view === 'new') {
+      h += `<div class="picked">📄 <b>${esc((pick.title || '제목 없음') + extOf(pick))}</b>${C.from === 'editor' ? '' : ' <button data-c="unpick" class="link">다른 노트</button>'}</div>`;
+      h += `<div class="title sub">💻 PC 서버로 (멀리 있어도 돼요)</div>${addrBox}<button data-c="openLan" class="wide main">방 열기 → 방 번호 받기</button>`;
+      h += '<p class="muted small">방 번호는 방을 열면 이 화면에 나와요. 그 번호를 함께 쓸 사람에게 알려 주세요</p>' + addrHelp;
+      h += '<div class="title sub">📡 근처 휴대폰끼리 (PC·인터넷 없이)</div><button data-c="openNearby" class="wide">근처 방 열기</button>';
+      h += '<p class="muted small">블루투스·와이파이 직접 연결로 (10m 안팎). 내 휴대폰이 방이 돼요</p>';
+    } else if (C.view === 'join') {
+      h += `<div class="title sub">💻 PC 서버 방</div>${addrBox}<input id="collabRoom" placeholder="방 번호 6자리 (방을 연 사람에게 받아요)" value="${esc(C.roomIn)}" inputmode="numeric" maxlength="6" autocomplete="off"><button data-c="joinLan" class="wide main">방에 들어가기</button>`;
+      h += '<p class="muted small">받은 글이 있으면 주소 칸에 통째로 붙여 넣으세요. 방 번호까지 채워져요</p>' + addrHelp;
+      h += '<div class="title sub">📡 근처 방</div><button data-c="find" class="wide">근처 방 찾기</button>';
     }
-    h += `<div class="title sub">💻 PC 서버로</div><input id="collabAddr" placeholder="PC 서버 주소 (서버 창에 나온 한 줄)" value="${esc(addr)}" inputmode="url" autocomplete="off">`;
-    if (C.from === 'editor' && E.note) h += '<button data-c="openLan" class="wide">💻 이 노트로 PC 서버 방 열기</button>';
-    h += '<input id="collabRoom" placeholder="방 번호 6자리 (들어갈 때)" inputmode="numeric" maxlength="6" autocomplete="off"><button data-c="joinLan" class="wide">💻 PC 서버 방에 들어가기</button>';
-    h += '<p class="muted small">PC 에서 moanote-server 를 켜고, 창에 나온 주소를 그대로 넣어요. 받은 글이 있으면 통째로 붙여 넣어도 돼요.<br>· 같은 와이파이: <b>192.168…:8765</b><br>· 휴대폰 인터넷(LTE·5G): <b># 뒤 접속 암호까지</b> 한 줄 전부. 내용은 암호화돼요<br>PC 는 전달만 하고 저장하지 않아요</p>';
-    h += '<div class="title sub">📡 근처 방에 들어가기</div><button data-c="find" class="wide">근처 방 찾기</button>';
     h += `<p class="muted small">내 이름: ${esc(myName() || '(처음 들어갈 때 물어봐요)')} <button data-c="rename" class="link">바꾸기</button></p>`;
   }
   h += '<button data-c="close" class="wide ghost">닫기</button>';
   box.innerHTML = h;
 }
-function openCollab(from) { C.from = from; $('collabSheet').hidden = false; collabUI(); }
+function openCollab(from) { C.from = from; C.view = from === 'editor' ? 'new' : ''; C.pick = ''; $('collabSheet').hidden = false; collabUI(); }
 onTap($('collabSheet'), async (e) => {
   const sheet = $('collabSheet'), b = e.target.closest('button');
   if (e.target === sheet || (b && b.dataset.c === 'close')) { sheet.hidden = true; return; }
   if (!b) return;
   switch (b.dataset.c) {
-    case 'openNearby': collabOpen('nearbyHost'); break;
-    case 'openLan': collabOpen('lan'); break;
+    case 'view': C.view = b.dataset.v; C.pick = ''; collabUI(); break;
+    case 'pick': C.pick = b.dataset.id; collabUI(); sheet.scrollTop = 0; break;
+    case 'unpick': C.pick = ''; collabUI(); break;
+    case 'pickNew': { const n = await createNote('blank', {}); renderGrid(); C.pick = n.id; collabUI(); break; }
+    case 'openNearby': case 'openLan': {
+      const lan = b.dataset.c === 'openLan';
+      if (lan && !$('collabAddr').value.trim()) { toast('PC 서버 주소를 넣어 주세요 (서버 창에 나온 주소)'); break; }
+      if (C.from !== 'editor' || !E.note) { if (!C.pick) break; await openNote(C.pick); C.from = 'editor'; }
+      collabOpen(lan ? 'lan' : 'nearbyHost');
+      break;
+    }
     case 'joinLan': collabJoinLan(); break;
     case 'find': collabFind(); break;
     case 'invite': {
