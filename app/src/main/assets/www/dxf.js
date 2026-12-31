@@ -367,7 +367,7 @@ function build(doc) {
           const et = next(72);
           if (et === 1) { const x0 = next(10), y0 = next(20), x1 = next(11), y1 = next(21); ring.push([x0, y0], [x1, y1]); }
           else if (et === 2) { const cx = next(10), cy = next(20), r = next(40), a0 = next(50), a1 = next(51), ccw = next(73); ring.push(...arcPts(cx, cy, r, a0 * Math.PI / 180 * (ccw ? 1 : -1), a1 * Math.PI / 180 * (ccw ? 1 : -1), !!ccw)); }
-          else if (et === 3) { const cx = next(10), cy = next(20), mx = next(11), my = next(21), ra = next(40), a0 = next(50), a1 = next(51), ccw = next(73); ring.push(...ellPts(cx, cy, mx, my, ra, a0 * Math.PI / 180, a1 * Math.PI / 180, !!ccw)); }
+          else if (et === 3) { const cx = next(10), cy = next(20), mx = next(11), my = next(21), ra = next(40), a0 = next(50), a1 = next(51), ccw = next(73); const sg = (ccw ? 1 : -1) * Math.PI / 180, el = ellPts(cx, cy, mx, my, ra, a0 * sg, a1 * sg, !!ccw); ring.push(...(ccw ? el : el.reverse())); }
           else if (et === 4) {
             const deg = next(94); next(73); next(74); const nk = next(95), nc = next(96); const knots = [], ctrl = [];
             for (let j = 0; j < nk; j++) knots.push(next(40));
@@ -475,7 +475,10 @@ export function dxfToCanvas(bytes, maxPx = 3600) {
   const doc = parse(decodeDxf(bytes));
   const prims = build(doc);
   const ext = extents(prims);
-  if (!ext) throw new Error('도면에 그릴 것이 없어요 (모형 공간이 비어 있어요)');
+  if (!ext) {
+    const kinds = [...new Set(doc.entities.map((e) => e.type))].slice(0, 5).join(', ');
+    throw new Error(kinds ? `도면에 모아노트가 그릴 수 있는 것이 없어요 (들어 있는 것: ${kinds})` : '도면에 그릴 것이 없어요 (모형 공간이 비어 있어요)');
+  }
   const texts = prims.filter((p) => p.k === 't').map((p) => p.lines.join(' ')).join('\n');
   return { canvas: render(prims, ext, maxPx), text: texts, count: prims.length };
 }

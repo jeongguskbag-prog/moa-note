@@ -295,7 +295,7 @@ async function importBytes(bytes, name, mime) {
     else if (kind === 'hwp') pages = await hwpPages(bytes, name);
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
     else if (kind === 'dxf') pages = [await dxfPage(bytes)];
-    else if (kind === 'dwg') { busy(true, `${name} 도면 바꾸는 중… (DWG → DXF)`); pages = [await dxfPage(await dwgToDxf(bytes))]; }
+    else if (kind === 'dwg') { busy(true, `${name} 도면 바꾸는 중… (DWG → DXF)`); pages = [await dwgPage(bytes)]; }
     else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
     else pages = [await imagePage(bytes, mime)];
     if (!pages.length) throw new Error('쪽이 없어요');
@@ -718,6 +718,19 @@ function dwgToDxf(bytes) {
     const copy = bytes.slice();
     w.postMessage({ bytes: copy.buffer }, [copy.buffer]);
   });
+}
+/** DWG 한 장. 변환기가 도중에 멈추면 DXF 가 끝표시(EOF) 없이 잘려 나옴 → 다 바꾼 것처럼 보이지 않게 알려 줌 */
+async function dwgPage(bytes) {
+  const dxf = await dwgToDxf(bytes);
+  const whole = /\bEOF\s*$/.test(new TextDecoder('latin1').decode(dxf.subarray(-64)));
+  const cut = 'DWG 변환기가 이 도면을 끝까지 바꾸지 못했어요. 캐드에서 DXF 로 저장해 가져와 주세요';
+  let pg;
+  try { pg = await dxfPage(dxf); } catch (e) { throw whole ? e : new Error(cut); }
+  if (!whole) {
+    busy(false); // '읽는 중' 가림막이 물음창을 덮으면 누를 수 없음
+    if (!(await ask({ title: '도면 일부가 빠졌을 수 있어요\n\nDWG 변환기가 이 도면을 끝까지 바꾸지 못했어요. 정확한 도면이 필요하면 캐드에서 DXF 로 저장해 가져와 주세요.', confirm: true }))) throw new Error('가져오기를 취소했어요');
+  }
+  return pg;
 }
 async function dxfPage(bytes) {
   const { dxfToCanvas } = await import('./dxf.js');
@@ -1891,15 +1904,18 @@ async function requestBlobs(ids, from) {
 async function sendBlobs(ids, to) {
   for (const id of ids) {
     const r = await dbGet('blobs', id);
-    if (!r) continue;
+    if (!r) { collabSend({ t: 'blob', id, none: true }, to); continue; } // 나도 없는 그림: 없다고 알려야 받는 쪽이 계속 기다리지 않음
     const u8 = new Uint8Array(await r.blob.arrayBuffer());
     collabSend({ t: 'blob', id, type: r.blob.type || 'image/jpeg', b64: bytesToBase64(u8) }, to);
   }
 }
 async function gotBlob(m) {
-  const bin = atob(m.b64), u8 = new Uint8Array(bin.length);
-  for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
-  await dbPut('blobs', { id: m.id, blob: new Blob([u8], { type: m.type }) });
+  if (m.none) toast('보낸 사람 휴대폰에도 없는 쪽 그림이 있어요 · 그 쪽은 바탕이 비어 보여요', 5000);
+  else {
+    const bin = atob(m.b64), u8 = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) u8[k] = bin.charCodeAt(k);
+    await dbPut('blobs', { id: m.id, blob: new Blob([u8], { type: m.type }) });
+  }
   C.wantBlobs.delete(m.id);
   if (C.pendingFull && !C.wantBlobs.size) { const f = C.pendingFull; C.pendingFull = null; await finishFull(f); return; }
   const note = collabNote();
