@@ -70,7 +70,8 @@ async function tx(store, mode, fn) {
   return new Promise((res, rej) => {
     const t = d.transaction(store, mode);
     const out = fn(t.objectStore(store));
-    t.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
+    // 없는 것을 찾으면 undefined 를 돌려줘야 함 (예전에는 요청 객체가 나와 '있음'으로 착각 → 함께 쓰기에서 도면 그림을 달라고 하지 않았음)
+    t.oncomplete = () => res(out instanceof IDBRequest ? out.result : out);
     t.onerror = () => rej(t.error);
     t.onabort = () => rej(t.error);
   });
