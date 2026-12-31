@@ -236,6 +236,8 @@ class MainActivity : AppCompatActivity() {
         io.execute {
             for (uri in uris) {
                 try {
+                    // 고르자마자 화면에 "읽는 중" 을 띄움 (큰 파일도 반응이 있게)
+                    js("window.moaApp && moaApp.hostReading && moaApp.hostReading(${JSONObject.quote(displayName(uri) ?: "")})")
                     val out = ByteArrayOutputStream()
                     contentResolver.openInputStream(uri)?.use { input ->
                         val buf = ByteArray(64 * 1024)
@@ -257,6 +259,7 @@ class MainActivity : AppCompatActivity() {
                     // 웹이 다 가져올 때까지 기다림 (최대 3분)
                     done.await(180, java.util.concurrent.TimeUnit.SECONDS)
                 } catch (e: Exception) {
+                    js("window.moaApp && moaApp.hostReading && moaApp.hostReading(null)")
                     runOnUiThread { toast(getString(R.string.open_failed, e.message ?: e.javaClass.simpleName)) }
                 }
             }
@@ -374,16 +377,9 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val MAX_BYTES = 100L * 1024 * 1024
-        val IMPORT_MIME_TYPES = arrayOf(
-            "application/pdf", "image/*",
-            "application/x-hwp", "application/haansofthwp", "application/vnd.hancom.hwp", "application/hwp",
-            "application/hwp+zip", "application/vnd.hancom.hwpx", "application/haansofthwpx", "application/x-hwpx",
-            "application/octet-stream", "application/zip",
-            // 삼성 노트(.sdocx): 삼성 폰은 "application/sdoc" 등으로 알려 줌. 기기마다 달라서 모든 파일도 고를 수 있게 두고,
-            // 가져올 수 없는 파일은 웹 쪽에서 "가져올 수 없는 파일이에요" 로 알려 줌
-            "application/sdoc", "application/sdocx",
-            // 캐드 도면: DXF (DWG 는 고르면 "DXF 로 저장해 오세요" 안내)
-            "image/vnd.dxf", "application/dxf", "image/x-dxf", "image/vnd.dwg", "application/acad", "application/x-dwg", "*/*",
-        )
+        // 모든 파일을 고를 수 있게 함. 형식 이름(MIME)을 여러 개 주면 기기(파일 선택 화면)에 따라
+        // 캐드(.dxf·.dwg)·삼성 노트처럼 형식 이름이 없는 파일이 흐리게 나와 눌러도 고를 수 없음.
+        // 못 여는 파일은 웹 쪽에서 "가져올 수 없는 파일이에요" 로 알려 줌
+        val IMPORT_MIME_TYPES = arrayOf("*/*")
     }
 }

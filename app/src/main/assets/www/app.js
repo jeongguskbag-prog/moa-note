@@ -259,6 +259,7 @@ async function importBytes(bytes, name, mime) {
   await IMPORT.tail; // 앞에서 가져오던 PDF 가 아직 그리는 중이면 기다림
   const kind = detectKind(bytes, name, mime);
   const title = (name || '문서').replace(/\.[^.]+$/, '');
+  if (kind !== 'pdf') busy(false);
   if (!kind) { toast(`가져올 수 없는 파일이에요: ${name}`, 4000); return null; }
   if (kind === 'dwg') { // DWG 는 형식이 공개되지 않아 읽을 수 없음 → DXF 로 바꿔 오게 안내
     await ask({ title: `DWG 파일은 바로 열 수 없어요 (${name})\n\n캐드 프로그램(오토캐드·캐디안·ZWCAD·GstarCAD 등)에서 "다른 이름으로 저장 → DXF" 로 저장하거나, 무료 프로그램 ODA File Converter 로 DXF 로 바꾼 뒤 그 DXF 파일을 가져오세요.\n\nDXF 는 모아노트에서 도면 그대로 열고 그 위에 펜으로 쓸 수 있어요.`, confirm: true });
@@ -2052,6 +2053,8 @@ onTap($('collabSheet'), async (e) => {
 onTap($('collabBtn'), () => openCollab('editor'));
 
 window.moaApp = {
+  /** 앱이 파일을 고르자마자 부름: 다 읽을 때까지 "읽는 중" (null 이면 끔) */
+  hostReading(name) { if (name === null) busy(false); else busy(true, `${name || '파일'} 읽는 중…`); },
   /** 함께 쓰기: 앱(근처 연결·PC 서버)이 알려 주는 상태·사람·받은 내용 */
   collab: { ev: (type, json) => collabEvent(type, json) },
   /** 앱이 고른(또는 다른 앱에서 받은) 파일을 /__doc__/current 로 넣어 두고 부름 */
@@ -2070,6 +2073,7 @@ window.moaApp = {
     } catch (e) {
       toast(`파일을 읽지 못했어요: ${String(e.message || e)}`, 4000);
     } finally {
+      if (!IMPORT.note) busy(false);
       if (host && host.importFinished) host.importFinished();
     }
     if (note) { renderGrid(); openNote(note.id); }
