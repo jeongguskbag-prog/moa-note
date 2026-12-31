@@ -2179,7 +2179,7 @@ onTap($('dmgListSheet'), async (e) => {
 // ---------- 현장에서 함께 쓰기 (최대 4명) ----------
 // 통로 두 가지, 주고받는 내용은 같음:
 //  - 📡 근처 휴대폰끼리 직접 (Google Nearby: 블루투스·와이파이 직접 연결, 인터넷·서버 없음). 방을 연 휴대폰이 가운데서 전달
-//  - 💻 PC 서버 (같은 와이파이 안의 PC 에서 moanote-server 실행). 서버는 전달만 하고 저장하지 않음
+//  - 💻 PC 서버 (moanote-server. 같은 와이파이, 또는 접속 암호를 넣어 휴대폰 인터넷으로). 서버는 전달만 하고 저장하지 않음
 // 노트를 가진 사람(먼저 들어온 사람)이 새로 들어온 사람에게 노트 전체를 보내고, 그 뒤로는 바뀐 것만 주고받음:
 //  쪽마다 획(id)·글자 상자(id)의 더해짐·지워짐, 쪽 목록(추가·지우기), 제목. 쪽 그림(Blob)은 없는 사람에게만 보냄
 const C = {
@@ -2554,6 +2554,19 @@ async function collabOpen(mode) {
   document.body.classList.add('collabOn');
   collabUI();
 }
+async function copyText(v) {
+  try { await navigator.clipboard.writeText(v); return; } catch { /* 아래 방법으로 */ }
+  const t = document.createElement('textarea');
+  t.value = v; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
+  const ok = document.execCommand('copy'); t.remove();
+  if (!ok) throw new Error('copy');
+}
+/** 받은 초대 글을 통째로 붙여 넣으면 주소와 방 번호로 나눔 */
+function collabPaste(el) {
+  const m = /([\w.-]+:\d{2,5}(?:#[0-9A-Za-z-]+)?)[\s\S]*?방 번호\D*(\d{6})/.exec(el.value);
+  if (m) { el.value = m[1]; $('collabRoom').value = m[2]; }
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'collabAddr') collabPaste(e.target); });
 async function collabJoinLan() {
   const name = await ensureName(); if (!name) return;
   const addr = $('collabAddr').value.trim(), room = $('collabRoom').value.trim();
@@ -2627,7 +2640,7 @@ function collabUI() {
     const how = C.mode === 'lan' ? `💻 PC 서버 ${esc(C.addr)}` : '📡 근처 휴대폰끼리 직접';
     h += `<p>${how} · <b>${C.state === 'connected' || C.peers.length ? '연결됨' : C.mode === 'nearbyHost' ? '방 열림 · 들어오기를 기다리는 중' : '연결하는 중…'}</b></p>`;
     if (C.mode === 'nearbyHost') h += `<div class="pin">방 번호 <b>${C.pin}</b></div><p class="muted small">함께 쓸 사람: 모아노트 ＋ → 👥 함께 쓰기 참여 → 근처 방 찾기 → 이 방을 누르고 위 번호를 넣어요</p>`;
-    if (C.mode === 'lan') h += `<div class="pin">방 번호 <b>${C.room}</b></div><p class="muted small">함께 쓸 사람: 같은 와이파이에서 모아노트 ＋ → 👥 함께 쓰기 참여 → PC 서버 에 주소 ${esc(C.addr)} 와 위 방 번호를 넣어요</p>`;
+    if (C.mode === 'lan') h += `<div class="pin">방 번호 <b>${C.room}</b></div><p class="muted small">함께 쓸 사람: ${C.addr.includes('#') ? '' : '같은 와이파이에서 '}모아노트 ＋ → 👥 함께 쓰기 참여 → PC 서버 에 주소 <b style="word-break:break-all">${esc(C.addr)}</b> 와 위 방 번호를 넣어요</p><button data-c="invite" class="wide">📋 주소와 방 번호 복사 (문자·카톡으로 보내기)</button>`;
     if (!C.has) h += `<p class="muted">${C.pendingFull ? `쪽 그림 받는 중… (남은 ${C.wantBlobs.size}장)` : '노트를 받는 중…'}</p>`;
     h += `<div class="title sub">함께 쓰는 사람 ${names.length}명</div><div class="peers">${names.map((n) => `<span>${esc(n)}</span>`).join('') || '<span class="muted">아직 없어요</span>'}</div>`;
     h += '<p class="muted small">펜을 떼면 다른 사람 화면에도 바로 나타나요. 글자 상자는 쓰는 대로 보여요.</p>';
@@ -2642,10 +2655,10 @@ function collabUI() {
       h += '<button data-c="openNearby" class="wide main">📡 근처 휴대폰과 함께 쓰기</button>';
       h += '<p class="muted small">인터넷·서버 없이 블루투스·와이파이 직접 연결로 (10m 안팎). 내 휴대폰이 방이 돼요</p>';
     }
-    h += `<div class="title sub">💻 PC 서버로</div><input id="collabAddr" placeholder="PC 서버 주소 (예: 192.168.0.10:8765)" value="${esc(addr)}" inputmode="url" autocomplete="off">`;
+    h += `<div class="title sub">💻 PC 서버로</div><input id="collabAddr" placeholder="PC 서버 주소 (서버 창에 나온 한 줄)" value="${esc(addr)}" inputmode="url" autocomplete="off">`;
     if (C.from === 'editor' && E.note) h += '<button data-c="openLan" class="wide">💻 이 노트로 PC 서버 방 열기</button>';
     h += '<input id="collabRoom" placeholder="방 번호 6자리 (들어갈 때)" inputmode="numeric" maxlength="6" autocomplete="off"><button data-c="joinLan" class="wide">💻 PC 서버 방에 들어가기</button>';
-    h += '<p class="muted small">같은 와이파이(현장 공유기·핫스팟)에 연결된 PC 에서 moanote-server 를 켜 두면 돼요. 내용은 같은 와이파이 안에서만 오가고 PC 에 저장되지 않아요</p>';
+    h += '<p class="muted small">PC 에서 moanote-server 를 켜고, 창에 나온 주소를 그대로 넣어요. 받은 글이 있으면 통째로 붙여 넣어도 돼요.<br>· 같은 와이파이: <b>192.168…:8765</b><br>· 휴대폰 인터넷(LTE·5G): <b># 뒤 접속 암호까지</b> 한 줄 전부. 내용은 암호화돼요<br>PC 는 전달만 하고 저장하지 않아요</p>';
     h += '<div class="title sub">📡 근처 방에 들어가기</div><button data-c="find" class="wide">근처 방 찾기</button>';
     h += `<p class="muted small">내 이름: ${esc(myName() || '(처음 들어갈 때 물어봐요)')} <button data-c="rename" class="link">바꾸기</button></p>`;
   }
@@ -2662,6 +2675,11 @@ onTap($('collabSheet'), async (e) => {
     case 'openLan': collabOpen('lan'); break;
     case 'joinLan': collabJoinLan(); break;
     case 'find': collabFind(); break;
+    case 'invite': {
+      const v = `모아노트 함께 쓰기\n주소: ${C.addr}\n방 번호: ${C.room}`;
+      try { await copyText(v); toast('복사했어요. 함께 쓸 사람에게만 보내 주세요'); } catch { await ask({ title: '길게 눌러 복사하세요', value: v.replace(/\n/g, ' ') }); }
+      break;
+    }
     case 'stopFind': if (host.collabStop) host.collabStop(); collabReset(); collabUI(); break;
     case 'joinEp': collabJoinNearby(b.dataset.ep); break;
     case 'stop': if (await ask({ title: '함께 쓰기를 끝낼까요? 노트는 내 휴대폰에 남아요', confirm: true })) collabStop(); break;

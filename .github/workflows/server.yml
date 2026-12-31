@@ -22,6 +22,9 @@ jobs:
       - name: Vet
         working-directory: server
         run: go vet ./...
+      - name: Test
+        working-directory: server
+        run: go test ./...
       - name: Build
         working-directory: server
         env:

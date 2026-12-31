@@ -18,15 +18,7 @@ import com.google.android.gms.nearby.connection.Strategy
 import com.google.android.gms.common.api.ApiException
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.Inet4Address
-import java.net.InetAddress
-import java.net.URI
-import java.net.URL
-import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -37,14 +29,13 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * 📡 근처 연결 (Google Nearby Connections, P2P_STAR): 인터넷·서버 없이 블루투스·와이파이 직접 연결.
  *    방을 연 휴대폰(가운데)이 손님끼리의 메시지도 전달. 방 번호가 맞아 웹이 들여보낸(admit) 손님에게만 전달함.
- * 💻 PC 서버 (moanote-server): 같은 와이파이 안의 PC. 사설 IP(공유기 안) 주소만 허용 → 인터넷 밖으로는 안 나감.
+ * 💻 PC 서버 (moanote-server, LanLink.kt): 같은 와이파이 안의 PC, 또는 접속 암호를 넣어 휴대폰 인터넷으로 (암호화).
  *
  * 받은 메시지는 inbox 에 넣고 웹에 번호만 알림 → 웹이 /__collab__/번호 로 가져감 (큰 쪽 그림도 문자열 변환 없이)
  */
 class Collab(private val context: Context, private val emit: (type: String, json: String) -> Unit) {
     val inbox = ConcurrentHashMap<String, ByteArray>()
     private val seq = AtomicLong(1)
-    private val net = Executors.newSingleThreadExecutor()
     private val sender = Executors.newSingleThreadExecutor()
 
     private var mode = ""                 // "host" | "find" | "guest" | "lan"
@@ -80,7 +71,7 @@ class Collab(private val context: Context, private val emit: (type: String, json
                 sendNearby(targets, "", "host", body)
             }
             "guest" -> hostEp?.let { sendNearby(listOf(it), to, "", body) }
-            "lan" -> lanSend(to, body)
+            "lan" -> link?.send(to, body)
         }
     }
 
@@ -218,83 +209,22 @@ class Collab(private val context: Context, private val emit: (type: String, json
             .addOnFailureListener { nearbyError(it, "방에 들어가지") }
     }
 
-    // ---------- 💻 PC 서버 (같은 와이파이) ----------
-    @Volatile private var lanConn: HttpURLConnection? = null
-    @Volatile private var lanBase = ""
-    @Volatile private var lanSelf = ""
-    @Volatile private var lanOn = false
-
-    /** "192.168.0.10:8765" → http://192.168.0.10:8765 (사설 IP·.local 만) */
-    private fun lanUrl(addr: String): String? {
-        val a = addr.trim().removePrefix("http://").trimEnd('/')
-        val uri = runCatching { URI("http://" + if (a.contains(':')) a else "$a:8765") }.getOrNull() ?: return null
-        val host = uri.host ?: return null
-        val ok = if (host.endsWith(".local")) true else runCatching {
-            val ip = InetAddress.getByName(host)
-            ip is Inet4Address && (ip.isSiteLocalAddress || ip.isLinkLocalAddress || ip.isLoopbackAddress ||
-                (ip.address[0].toInt() and 0xff == 100 && (ip.address[1].toInt() and 0xc0) == 64)) // 100.64/10 (통신사 핫스팟)
-        }.getOrDefault(false)
-        if (!ok) return null
-        return "http://$host:${if (uri.port > 0) uri.port else 8765}"
+    // ---------- 💻 PC 서버 (같은 와이파이, 또는 접속 암호로 외부에서) ----------
+    @Volatile private var link: LanLink? = null
+    /** 이 휴대폰의 표시. 끊겼다 다시 들어올 때 서버가 옛 자리를 비우는 데만 씀 */
+    private val dev: String by lazy {
+        val p = context.getSharedPreferences("collab", Context.MODE_PRIVATE)
+        p.getString("dev", null) ?: LanLink.random().also { p.edit().putString("dev", it).apply() }
     }
 
     fun lan(addr: String, room: String, name: String) {
         stop(); mode = "lan"; myName = name
-        val base = lanUrl(addr)
-        if (base == null) { state("error", "PC 서버 주소는 같은 와이파이 안의 주소(192.168.x.x, 10.x.x.x 등)만 쓸 수 있어요"); mode = ""; return }
-        if (!room.matches(Regex("^[0-9]{6}$"))) { state("error", "방 번호는 숫자 6자리예요"); mode = ""; return }
-        lanBase = "$base/r/$room"; lanOn = true; lanSelf = ""
-        net.execute {
-            try {
-                val c = (URL("$lanBase/events?name=" + URLEncoder.encode(name, "UTF-8")).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 6000; readTimeout = 60_000
-                    setRequestProperty("Accept", "text/event-stream")
-                }
-                lanConn = c
-                if (c.responseCode == 409) throw IllegalStateException("방이 가득 찼어요 (최대 4명)")
-                if (c.responseCode != 200) throw IllegalStateException("서버 응답 ${c.responseCode}")
-                BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8), 1 shl 16).use { r ->
-                    while (lanOn) {
-                        val line = r.readLine() ?: break
-                        if (!line.startsWith("data: ")) continue
-                        val o = JSONObject(line.substring(6))
-                        when (o.optString("sys")) {
-                            "hello" -> { lanSelf = o.getString("id"); state("connected") }
-                            "members" -> emit("peers", JSONObject().put("self", lanSelf).put("hub", o.optString("hub")).put("list", o.optJSONArray("list") ?: JSONArray()).toString())
-                            else -> deliver(o.optString("from"), o.optString("msg").toByteArray(Charsets.UTF_8))
-                        }
-                    }
-                }
-                if (lanOn) { lanOn = false; mode = ""; state("closed", "PC 서버와 연결이 끊겼어요") }
-            } catch (e: Exception) {
-                if (lanOn) {
-                    lanOn = false; mode = ""
-                    state("error", "PC 서버에 연결하지 못했어요: ${e.message ?: e.javaClass.simpleName}. PC 와 같은 와이파이인지, 서버가 켜져 있는지, 주소가 맞는지 확인해 주세요")
-                }
-            }
-        }
+        lateinit var me: LanLink
+        me = LanLink(addr, room, name, dev, { t, j -> if (link === me) emit(t, j) }, { f, b -> if (link === me) deliver(f, b) })
+        link = me
+        me.start()
     }
-    private fun lanSend(to: String, body: ByteArray) {
-        val base = lanBase; val self = lanSelf
-        if (!lanOn || self.isEmpty()) return
-        sender.execute {
-            runCatching {
-                val q = "id=$self" + if (to.isNotEmpty()) "&to=" + URLEncoder.encode(to, "UTF-8") else ""
-                val c = (URL("$base/send?$q").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"; doOutput = true; connectTimeout = 6000; readTimeout = 60_000
-                    setFixedLengthStreamingMode(body.size)
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                c.outputStream.use { it.write(body) }
-                c.responseCode; c.disconnect()
-            }
-        }
-    }
-    private fun stopLan() {
-        lanOn = false
-        val c = lanConn; lanConn = null
-        net.execute { runCatching { c?.disconnect() } }
-    }
+    private fun stopLan() { val l = link; link = null; l?.stop() }
 
-    fun shutdown() { stop(); net.shutdownNow(); sender.shutdownNow() }
+    fun shutdown() { stop(); sender.shutdownNow() }
 }

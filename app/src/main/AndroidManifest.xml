@@ -17,7 +17,7 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <!-- 현장에서 함께 쓰기 ② 같은 와이파이 안의 PC 서버. 앱은 사설 IP(192.168.x.x 등) 주소에만 연결함 (Collab.kt lanUrl) -->
+    <!-- 현장에서 함께 쓰기 ② 사용자가 주소를 넣은 PC 서버. 접속 암호가 없으면 사설 IP(같은 와이파이)만, 외부 주소는 암호화해서만 (LanLink.kt) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- 소리로 읽기: 기기의 TTS 엔진을 찾을 수 있게 (Android 11+) -->

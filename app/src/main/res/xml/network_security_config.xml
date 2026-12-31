@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 현장에서 함께 쓰기의 PC 서버(같은 와이파이 안, http://192.168.x.x:8765)에 붙기 위해 암호화 안 된 연결을 허용.
-     앱은 사설 IP 주소에만 연결함 (Collab.kt lanUrl). 그 밖의 인터넷 연결은 하지 않음 -->
+<!-- 함께 쓰기의 PC 서버(http://…:8765)에 붙기 위해 암호화 안 된 http 를 허용. 앱의 인터넷 연결은 이것뿐 (LanLink.kt).
+     접속 암호가 없으면 사설 IP(같은 와이파이)에만 연결하고, 외부 주소에는 내용을 AES-256-GCM 으로 암호화해 보냄 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

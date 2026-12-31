@@ -1,11 +1,14 @@
 // 모아노트 현장 함께 쓰기 서버.
-// PC 한 대에서 실행해 두면, 같은 와이파이(공유기·핫스팟)에 붙은 휴대폰 최대 4대가 노트 하나를 함께 씀.
-// - 외부 인터넷으로는 아무것도 보내지 않음: 휴대폰끼리 주고받는 내용을 같은 네트워크 안에서 전달만 하고 저장하지 않음
+// PC 한 대에서 실행해 두면, 휴대폰 최대 4대가 노트 하나를 함께 씀.
+// - 같은 와이파이만(기본): 같은 공유기·핫스팟에 붙은 휴대폰만. 사설 IP 가 아닌 곳에서 온 요청은 거절
+// - 외부에서도(켤 때 고름): 휴대폰 인터넷(LTE·5G)으로도. 접속 암호가 있어야 하고 모든 내용을 암호화 (secure.go, upnp.go)
+// - 휴대폰끼리 주고받는 내용을 전달만 하고 저장하지 않음
 // - 방 이름(방 코드)마다 따로. 먼저 들어온 사람(보통 노트를 연 사람)이 새로 들어온 사람에게 노트 전체를 보내 줌
 // - 표준 라이브러리만 사용 (Server-Sent Events + POST)
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,8 +19,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,9 +30,10 @@ const maxMembers = 4
 const maxBody = 64 << 20
 
 type member struct {
-	id, name string
-	ch       chan []byte
-	joined   time.Time
+	id, name, dev string
+	ch            chan []byte
+	out           chan struct{} // 닫히면 자리를 비움 (같은 휴대폰이 다시 들어왔을 때)
+	lastN         int64
 }
 
 type room struct {
@@ -87,20 +93,33 @@ func validRoom(s string) bool {
 
 func newID() string { b := make([]byte, 6); rand.Read(b); return hex.EncodeToString(b) }
 
-// GET /r/{room}/events?name=이름 → SSE. 첫 이벤트로 내 id 를 알려 줌
+// GET /r/{room}/events?name=이름&dev=기기 → SSE. 첫 이벤트로 내 id 를 알려 줌
 func events(w http.ResponseWriter, req *http.Request, rm string) {
+	q := req.URL.Query()
+	stream(w, req, rm, q.Get("name"), q.Get("dev"), func(b []byte) string { return string(b) })
+}
+
+func stream(w http.ResponseWriter, req *http.Request, rm, name, dev string, wrap func([]byte) string) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "no stream", 500)
 		return
 	}
 	r := getRoom(rm)
-	name := req.URL.Query().Get("name")
 	if len([]rune(name)) > 30 {
 		name = string([]rune(name)[:30])
 	}
-	me := &member{id: newID(), name: name, ch: make(chan []byte, 4096), joined: time.Now()}
+	me := &member{id: newID(), name: name, dev: dev, ch: make(chan []byte, 4096), out: make(chan struct{})}
 	r.mu.Lock()
+	if dev != "" { // 끊겼다 다시 들어온 휴대폰: 서버가 아직 모르는 옛 자리를 비움
+		for i, x := range r.members {
+			if x.dev == dev {
+				close(x.out)
+				r.members = append(r.members[:i:i], r.members[i+1:]...)
+				break
+			}
+		}
+	}
 	if len(r.members) >= maxMembers {
 		r.mu.Unlock()
 		http.Error(w, "room full", http.StatusConflict)
@@ -108,17 +127,18 @@ func events(w http.ResponseWriter, req *http.Request, rm string) {
 	}
 	r.members = append(r.members, me)
 	r.broadcastMembers()
+	count := len(r.members)
 	r.mu.Unlock()
-	log.Printf("[%s] 들어옴: %s (%d명)", rm, name, len(r.members))
+	log.Printf("[%s] 들어옴: %s (%d명)", rm, name, count)
 	defer func() {
 		r.mu.Lock()
 		for i, x := range r.members {
 			if x == me {
-				r.members = append(r.members[:i], r.members[i+1:]...)
+				r.members = append(r.members[:i:i], r.members[i+1:]...)
+				r.broadcastMembers()
 				break
 			}
 		}
-		r.broadcastMembers()
 		left := len(r.members)
 		r.mu.Unlock()
 		log.Printf("[%s] 나감: %s (%d명)", rm, name, left)
@@ -129,7 +149,7 @@ func events(w http.ResponseWriter, req *http.Request, rm string) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	hello, _ := json.Marshal(map[string]any{"sys": "hello", "id": me.id})
-	fmt.Fprintf(w, "data: %s\n\n", hello)
+	fmt.Fprintf(w, "data: %s\n\n", wrap(hello))
 	fl.Flush()
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
@@ -137,8 +157,10 @@ func events(w http.ResponseWriter, req *http.Request, rm string) {
 		select {
 		case <-req.Context().Done():
 			return
+		case <-me.out:
+			return
 		case b := <-me.ch:
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", wrap(b)); err != nil {
 				return
 			}
 			fl.Flush()
@@ -160,6 +182,24 @@ func send(w http.ResponseWriter, req *http.Request, rm string) {
 		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	relay(w, rm, from, to, body)
+}
+
+// 보내는 번호가 앞의 것보다 클 때만 받음 (같은 요청을 다시 트는 것을 막음)
+func takeTurn(rm, id string, n int64) bool {
+	r := getRoom(rm)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, x := range r.members {
+		if x.id == id && n > x.lastN {
+			x.lastN = n
+			return true
+		}
+	}
+	return false
+}
+
+func relay(w http.ResponseWriter, rm, from, to string, body []byte) {
 	r := getRoom(rm)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -204,11 +244,32 @@ func lanAddrs() []string {
 	return out
 }
 
-func main() {
-	port := flag.Int("port", 8765, "포트 번호")
-	flag.Parse()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
+// 이 PC 가 인터넷에 나갈 때 쓰는 주소 (가상 네트워크 주소와 가려냄). 실제로 보내는 것은 없음
+func mainAddr() string {
+	c, err := net.Dial("udp4", "192.0.2.1:9")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
+func handler(sec *secure) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/" || req.URL.Path == "/ping" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			fmt.Fprintln(w, "moanote-server ok")
+			return
+		}
+		if sec != nil {
+			// 외부에서도: 누구든 접속 암호가 있어야 함. 공유기에 따라 밖에서 온 것도 안에서 온 것처럼 보일 수 있어, 주소로 가리지 않음
+			if strings.HasPrefix(req.URL.Path, "/x/") {
+				sec.serve(w, req)
+			} else {
+				http.Error(w, "code required", http.StatusUnauthorized)
+			}
+			return
+		}
 		parts := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
 		if len(parts) == 3 && parts[0] == "r" && validRoom(parts[1]) {
 			switch {
@@ -220,42 +281,150 @@ func main() {
 				return
 			}
 		}
-		if req.URL.Path == "/" || req.URL.Path == "/ping" {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			fmt.Fprintln(w, "moanote-server ok")
-			return
-		}
 		http.NotFound(w, req)
 	})
-	// 휴대폰이 같은 네트워크 안에서만 붙게: 사설 IP(공유기 안) 가 아닌 곳에서 온 요청은 거절
-	guard := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+}
+
+// 휴대폰이 같은 네트워크 안에서만 붙게: 사설 IP(공유기 안) 가 아닌 곳에서 온 요청은 거절
+func localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		host, _, _ := net.SplitHostPort(req.RemoteAddr)
 		ip := net.ParseIP(host)
 		if ip == nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
 			http.Error(w, "local network only", http.StatusForbidden)
 			return
 		}
-		mux.ServeHTTP(w, req)
+		next.ServeHTTP(w, req)
 	})
-	addr := fmt.Sprintf(":%d", *port)
-	ln, err := net.Listen("tcp", addr)
+}
+
+func main() {
+	port := flag.Int("port", 8765, "포트 번호")
+	outside := flag.Bool("external", false, "묻지 않고 외부(휴대폰 인터넷)에서도 접속하게 켬")
+	inside := flag.Bool("local", false, "묻지 않고 같은 와이파이에서만 접속하게 켬")
+	fresh := flag.Bool("newcode", false, "외부 접속 암호를 새로 만듦")
+	flag.Parse()
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "포트 %d 를 열 수 없어요: %v\n(이미 켜져 있거나 다른 프로그램이 쓰는 중이면 -port 8766 처럼 바꿔 실행)\n", *port, err)
+		time.Sleep(8 * time.Second) // 두 번 눌러 켠 창이 바로 닫히면 읽을 수 없음
 		os.Exit(1)
 	}
 	fmt.Println("==============================================")
-	fmt.Println(" 모아노트 현장 함께 쓰기 서버가 켜졌어요")
+	fmt.Println(" 모아노트 함께 쓰기 서버")
 	fmt.Println("==============================================")
-	fmt.Println(" 휴대폰을 이 PC 와 같은 와이파이에 연결한 뒤,")
-	fmt.Println(" 모아노트 → 노트 ⋮ → 👥 현장에서 함께 쓰기 → PC 서버 에 아래 주소를 넣으세요:")
-	for _, a := range lanAddrs() {
-		fmt.Printf("     %s:%d\n", a, *port)
+	ext := *outside
+	if !*outside && !*inside {
+		fmt.Println(" 어디에서 접속하나요?")
+		fmt.Println("   1  같은 와이파이에서만 (그냥 엔터)")
+		fmt.Println("   2  외부에서도 - 휴대폰 인터넷(LTE·5G)으로")
+		fmt.Println("   3  2번과 같고, 접속 암호를 새로 만듦 (전에 알려 준 암호는 못 쓰게)")
+		fmt.Print(" 번호를 누르고 엔터: ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		switch strings.TrimSpace(line) {
+		case "2":
+			ext = true
+		case "3":
+			ext, *fresh = true, true
+		}
+		fmt.Println()
+	}
+	mine := mainAddr()
+	var sec *secure
+	var h http.Handler
+	if ext {
+		code := loadCode(*fresh)
+		sec = newSecure(code)
+		h = handler(sec)
+		defer goOutside(*port, mine, code)()
+	} else {
+		h = localOnly(handler(nil))
+		fmt.Println(" 켜졌어요 (같은 와이파이에서만)")
+		fmt.Println(" 모아노트 → 노트 ⋮ → 현장에서 함께 쓰기 → PC 서버 에 아래 주소를 넣으세요:")
+		for _, a := range lanAddrs() {
+			if a == mine {
+				fmt.Printf("     %s:%d   ← 먼저 이 주소로\n", a, *port)
+			}
+		}
+		for _, a := range lanAddrs() {
+			if a != mine {
+				fmt.Printf("     %s:%d   (안 되면 이 주소로)\n", a, *port)
+			}
+		}
 	}
 	fmt.Println()
-	fmt.Println(" * 처음 실행할 때 Windows 방화벽이 물어보면 '개인 네트워크 허용' 을 눌러 주세요")
+	fmt.Println(" * Windows 방화벽이 물어보면 액세스를 허용해 주세요")
 	fmt.Println(" * 이 창을 닫으면 서버가 꺼져요. 노트 내용은 이 PC 에 저장되지 않아요")
 	fmt.Println(" * 방 하나에 최대 4명")
 	fmt.Println("----------------------------------------------")
-	srv := &http.Server{Handler: guard, ReadHeaderTimeout: 10 * time.Second}
-	log.Fatal(srv.Serve(ln))
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM) // Windows 에서 창을 닫을 때도 SIGTERM 으로 옴
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ln) }()
+	select {
+	case <-stop:
+	case err := <-done:
+		log.Print(err)
+	}
+}
+
+// 외부 접속 준비: 공유기에 포트를 열어 달라고 하고, 휴대폰에 넣을 주소를 보여 줌. 돌려준 함수는 끝날 때 포트를 닫음
+func goOutside(port int, mine, code string) func() {
+	fmt.Println(" 공유기에 외부 접속을 부탁하는 중… (몇 초 걸려요)")
+	g, err := findGateway(mine)
+	var timed bool
+	var ip net.IP
+	if err == nil {
+		ip = g.externalIP()
+		timed, err = g.open(port)
+	}
+	fmt.Println()
+	stop := func() {}
+	if err == nil {
+		quit := make(chan struct{})
+		if timed {
+			go func() {
+				t := time.NewTicker(lease / 2 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-quit:
+						return
+					case <-t.C:
+						if _, e := g.open(port); e != nil {
+							log.Printf("공유기 외부 접속을 이어 가지 못했어요: %v", e)
+						}
+					}
+				}
+			}()
+		}
+		stop = func() { close(quit); g.close(port) }
+	}
+	switch {
+	case err == nil && ip != nil && public(ip):
+		fmt.Println(" 켜졌어요 (외부에서도). 휴대폰의 PC 서버 주소 칸에 아래 한 줄을 그대로 넣으세요:")
+		fmt.Println()
+		fmt.Printf("     %s:%d#%s\n", ip, port, code)
+		fmt.Println()
+		fmt.Printf(" 되는지 보기: 와이파이를 끈 휴대폰의 인터넷 창에  http://%s:%d/ping\n", ip, port)
+		fmt.Println("   'moanote-server ok' 가 나오면 돼요")
+	case err == nil:
+		fmt.Printf(" [외부 접속 안 됨] 공유기는 열렸지만 바깥 주소가 인터넷에서 바로 닿지 않아요 (%v)\n", ip)
+		fmt.Println("   공유기가 두 개 겹쳐 있거나, 통신사가 주소를 여럿이 나눠 쓰게 한 경우예요.")
+		fmt.Println("   통신사 모뎀을 '브리지'로 바꾸거나 통신사에 공인 IP 를 물어보세요.")
+	default:
+		fmt.Printf(" [손으로 할 일이 있어요] 공유기를 자동으로 열지 못했어요: %v\n", err)
+		fmt.Println("   공유기 관리 화면에서 UPnP 를 켜고 이 프로그램을 다시 켜거나,")
+		fmt.Printf("   포트포워딩에 이렇게 넣으세요:  외부 포트 %d (TCP) → %s 포트 %d\n", port, mine, port)
+		fmt.Println("   그다음 휴대폰의 PC 서버 주소 칸에 (공인 IP 는 이 PC 에서 '내 IP' 를 검색하면 나와요):")
+		fmt.Println()
+		fmt.Printf("     공인IP:%d#%s\n", port, code)
+	}
+	fmt.Println()
+	fmt.Println(" 이 PC 와 같은 와이파이에 있는 휴대폰은 이 주소로 (같은 방에서 함께 쓸 수 있어요):")
+	fmt.Printf("     %s:%d#%s\n", mine, port, code)
+	fmt.Println()
+	fmt.Println(" * # 뒤는 접속 암호예요. 함께 쓸 사람에게만 알려 주세요. 오가는 내용은 이 암호로 암호화돼요")
+	return stop
 }
