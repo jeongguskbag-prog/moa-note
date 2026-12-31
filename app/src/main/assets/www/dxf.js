@@ -122,8 +122,8 @@ function paperColor(hex, aci) {
   if (aci === 7 || aci === 255) return '#111111';
   const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  if (lum <= 0.72) return hex;
-  const k = 0.72 / lum, h2 = (x) => Math.round(x * k).toString(16).padStart(2, '0');
+  if (lum <= 0.5) return hex; // 흰 종이에서 흐린 밝은 색(노랑·하늘색 등)은 진하게
+  const k = 0.5 / lum, h2 = (x) => Math.round(x * k).toString(16).padStart(2, '0');
   return `#${h2(r)}${h2(g)}${h2(b)}`;
 }
 const rgbHex = (n) => `#${(n & 0xffffff).toString(16).padStart(6, '0')}`;
@@ -403,7 +403,17 @@ function extents(prims) {
   const trim = { x0: q(sx, 0.003), x1: q(sx, 0.997), y0: q(sy, 0.003), y1: q(sy, 0.997) };
   const area = (b) => Math.max(1e-9, (b.x1 - b.x0) * (b.y1 - b.y0));
   void box;
-  return area(full) > 25 * area(trim) && xs.length > 50 ? trim : full;
+  if (!(area(full) > 25 * area(trim) && xs.length > 50)) return full;
+  // 멀리 떨어진 점(잘못 찍힌 점·원점 표시 등)만 빼고, 도면 가장자리는 자르지 않게 넉넉히 둠
+  const mw = (trim.x1 - trim.x0) * 0.6, mh = (trim.y1 - trim.y0) * 0.6;
+  const lim = { x0: trim.x0 - mw, x1: trim.x1 + mw, y0: trim.y0 - mh, y1: trim.y1 + mh };
+  const r = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity };
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i], y = ys[i];
+    if (x < lim.x0 || x > lim.x1 || y < lim.y0 || y > lim.y1) continue;
+    if (x < r.x0) r.x0 = x; if (x > r.x1) r.x1 = x; if (y < r.y0) r.y0 = y; if (y > r.y1) r.y1 = y;
+  }
+  return Number.isFinite(r.x0) ? r : trim;
 }
 
 // ---------- 그리기 ----------

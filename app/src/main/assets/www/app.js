@@ -141,7 +141,7 @@ longPress($('folders'), '[data-f]', async (b) => {
 
 $('search').addEventListener('input', () => { H.query = $('search').value.trim().toLowerCase(); renderGrid(); });
 
-const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글', dxf: 'CAD' };
+const KIND = { hwp: 'HWP', pdf: 'PDF', image: '사진', sdoc: 'S노트', html: '웹', text: '글', dxf: 'CAD', dwg: 'CAD' };
 async function renderGrid() {
   const q = H.query;
   const list = H.notes
@@ -220,7 +220,7 @@ $('fileInput').addEventListener('change', async (e) => {
 function detectKind(bytes, name, mime) {
   const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase() || '';
   const head = String.fromCharCode(...bytes.subarray(0, 8));
-  if (ext === 'dwg' || /^AC10\d\d/.test(head)) return 'dwg';                                         // 오토캐드 DWG (형식 비공개)
+  if (ext === 'dwg' || /^(AC10\d\d|AC[12]\.\d\d)/.test(head)) return 'dwg';                                         // 오토캐드 DWG (형식 비공개)
   if (ext === 'dxf' || /dxf/i.test(mime || '') || /^\s*0\r?\n\s*SECTION/.test(new TextDecoder('latin1').decode(bytes.subarray(0, 40))) ||
     new TextDecoder('latin1').decode(bytes.subarray(0, 18)) === 'AutoCAD Binary DXF') return 'dxf';    // 캐드 DXF
   if (head.startsWith('%PDF') || ext === 'pdf' || mime === 'application/pdf') return 'pdf';
@@ -261,10 +261,6 @@ async function importBytes(bytes, name, mime) {
   const title = (name || '문서').replace(/\.[^.]+$/, '');
   if (kind !== 'pdf') busy(false);
   if (!kind) { toast(`가져올 수 없는 파일이에요: ${name}`, 4000); return null; }
-  if (kind === 'dwg') { // DWG 는 형식이 공개되지 않아 읽을 수 없음 → DXF 로 바꿔 오게 안내
-    await ask({ title: `DWG 파일은 바로 열 수 없어요 (${name})\n\n캐드 프로그램(오토캐드·캐디안·ZWCAD·GstarCAD 등)에서 "다른 이름으로 저장 → DXF" 로 저장하거나, 무료 프로그램 ODA File Converter 로 DXF 로 바꾼 뒤 그 DXF 파일을 가져오세요.\n\nDXF 는 모아노트에서 도면 그대로 열고 그 위에 펜으로 쓸 수 있어요.`, confirm: true });
-    return null;
-  }
   busy(true, `${name} 가져오는 중…`);
   try {
     let pages;
@@ -298,6 +294,7 @@ async function importBytes(bytes, name, mime) {
     else if (kind === 'hwp') pages = await hwpPages(bytes, name);
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
     else if (kind === 'dxf') pages = [await dxfPage(bytes)];
+    else if (kind === 'dwg') { busy(true, `${name} 도면 바꾸는 중… (DWG → DXF)`); pages = [await dxfPage(await dwgToDxf(bytes))]; }
     else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
     else pages = [await imagePage(bytes, mime)];
     if (!pages.length) throw new Error('쪽이 없어요');
@@ -703,6 +700,22 @@ async function sdocPages(bytes) {
 }
 
 /** 캐드 도면(DXF) → 쪽 한 장. 가로 도면은 가로 쪽(A4 가로 너비)으로, 선이 또렷하게 PNG 로 */
+/** DWG → DXF: LibreDWG dwg2dxf(GPL, 별도 프로그램)를 웹 워커에서 돌려 DXF 파일을 받아 옴 */
+function dwgToDxf(bytes) {
+  return new Promise((resolve, reject) => {
+    let w;
+    try { w = new Worker('dwg-worker.js'); } catch (e) { reject(new Error(`DWG 변환기를 띄우지 못했어요: ${e.message || e}`)); return; }
+    const fail = (why) => reject(new Error(`DWG 도면을 읽지 못했어요 (${why}). 파일이 손상되었거나 아직 읽지 못하는 버전일 수 있어요 — 캐드에서 DXF 로 저장해 가져오면 열 수 있어요`));
+    const timer = setTimeout(() => { w.terminate(); fail('시간 초과: 도면이 너무 크거나 복잡해요'); }, 180000);
+    w.onmessage = (e) => {
+      clearTimeout(timer); w.terminate();
+      if (e.data.ok) resolve(new Uint8Array(e.data.dxf)); else { console.warn('dwg2dxf', e.data.err, e.data.log); fail(String(e.data.err).slice(0, 120)); }
+    };
+    w.onerror = (e) => { clearTimeout(timer); w.terminate(); fail(e.message || '변환기 오류'); };
+    const copy = bytes.slice();
+    w.postMessage({ bytes: copy.buffer }, [copy.buffer]);
+  });
+}
 async function dxfPage(bytes) {
   const { dxfToCanvas } = await import('./dxf.js');
   const { canvas: c, text } = dxfToCanvas(bytes);

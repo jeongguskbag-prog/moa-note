@@ -28,6 +28,24 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # DWG 열기: GNU LibreDWG(GPL) dwg2dxf 를 소스에서 WebAssembly 로 빌드 (결과는 캐시)
+      - name: Cache LibreDWG (DWG converter)
+        id: ldwg
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/www/libredwg
+          key: libredwg-${{ hashFiles('scripts/build-libredwg.sh') }}
+
+      - name: Set up Emscripten
+        if: steps.ldwg.outputs.cache-hit != 'true'
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+
+      - name: Build LibreDWG dwg2dxf (WebAssembly)
+        if: steps.ldwg.outputs.cache-hit != 'true'
+        run: bash scripts/build-libredwg.sh
+
       # HWP 엔진(@rhwp/core) 을 고정 버전·무결성 검사로 받아 앱 안에 넣음
       - name: Fetch HWP and PDF engines
         run: bash scripts/fetch-engines.sh
