@@ -63,10 +63,11 @@ const gone = (c, ms) => Promise.race([c.done.then(() => true), sleep(ms).then(()
   await a.click('#tools [data-tool=pen]');
   const n0 = await dark(a);
   await a.mouse.move(r.x - 80, r.y); await a.mouse.down(); for (let i = 0; i < 12; i++) await a.mouse.move(r.x - 80 + i * 14, r.y + (i % 3) * 12); await a.mouse.up();
-  await sleep(200); const n1 = await dark(a); ok(n1 > n0, '마우스로 쓰기', `${n0}→${n1}`);
+  const calm = async () => { let v = -1, same = 0; for (let i = 0; i < 25 && same < 4; i++) { await sleep(150); const x = await dark(a); console.log('  점', x); same = x === v ? same + 1 : 0; v = x; } return v; }; // 더 바뀌지 않을 때까지
+  const n1 = await calm(); ok(n1 > n0, '마우스로 쓰기', `${n0}→${n1}`);
   const mac = process.platform === 'darwin'; // Mac 은 ⌘Z, ⌘⇧Z
   await a.keyboard.press(mac ? 'Meta+z' : 'Control+z'); await sleep(200); ok(await dark(a) === n0, '되돌리기 단축키');
-  await a.keyboard.press(mac ? 'Meta+Shift+z' : 'Control+y'); await sleep(200); const n2 = await dark(a); console.log('선의 점 수', n0, n1, n2); ok(n2 > n0 && Math.abs(n2 - n1) < (n1 - n0) * 0.1, '다시 하기 단축키', `${n1}→${n2}`); // 다시 그리면 가장자리 점이 조금 달라질 수 있음
+  await a.keyboard.press(mac ? 'Meta+Shift+z' : 'Control+y'); const n2 = await calm(); console.log('선의 점 수', n0, n1, n2); ok(n2 > n0 && Math.abs(n2 - n1) < (n1 - n0) * 0.1, '다시 하기 단축키', `${n1}→${n2}`); // 다시 그리면 가장자리 점이 조금 달라질 수 있음
   const wid = () => a.evaluate(() => document.querySelector('.page').getBoundingClientRect().width);
   const w0 = await wid(); await a.mouse.move(r.x, r.y); await a.keyboard.down('Control'); await a.mouse.wheel(0, -240); await a.keyboard.up('Control'); await sleep(300);
   const w1 = await wid(); ok(w1 > w0 * 1.1, 'Ctrl+휠 확대', `${w0}→${w1}`);
