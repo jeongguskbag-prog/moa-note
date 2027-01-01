@@ -11,7 +11,8 @@ import (
 )
 
 // 흉내 낸 공유기. noLease 면 시간 제한을 모르는 공유기(725)
-func fakeRouter(t *testing.T, ext string, noLease bool) *[]string {
+// taken: 이미 쓰이는 바깥 포트 → "주소 이름"
+func fakeRouter(t *testing.T, ext string, noLease bool, taken map[string]string) *[]string {
 	calls := &[]string{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/d.xml", func(w http.ResponseWriter, _ *http.Request) {
@@ -23,6 +24,19 @@ func fakeRouter(t *testing.T, ext string, noLease bool) *[]string {
 		act := strings.Trim(r.Header.Get("SOAPAction"), `"`)
 		act = act[strings.Index(act, "#")+1:]
 		*calls = append(*calls, act+" "+between(s, "<NewInternalClient>", "<")+" "+between(s, "<NewLeaseDuration>", "<"))
+		out := between(s, "<NewExternalPort>", "<")
+		switch {
+		case act == "AddPortMapping" && taken[out] != "":
+			w.WriteHeader(500)
+			fmt.Fprint(w, "<errorCode>718</errorCode>")
+			return
+		case act == "GetSpecificPortMappingEntry":
+			c, d, _ := strings.Cut(taken[out], " ")
+			fmt.Fprintf(w, "<NewInternalClient>%s</NewInternalClient><NewPortMappingDescription>%s</NewPortMappingDescription>", c, d)
+			return
+		case act == "DeletePortMapping":
+			delete(taken, out)
+		}
 		if act == "AddPortMapping" && noLease && !strings.Contains(s, "<NewLeaseDuration>0<") {
 			w.WriteHeader(500)
 			fmt.Fprint(w, "<errorCode>725</errorCode>")
@@ -57,13 +71,13 @@ func fakeRouter(t *testing.T, ext string, noLease bool) *[]string {
 
 func TestUPnP(t *testing.T) {
 	for _, noLease := range []bool{false, true} {
-		calls := fakeRouter(t, "203.0.113.7", noLease)
+		calls := fakeRouter(t, "203.0.113.7", noLease, nil)
 		g, err := findGateway("127.0.0.1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		timed, err := g.open(8765)
-		if err != nil || timed == noLease {
+		out, timed, err := g.open(8765)
+		if err != nil || timed == noLease || out != 8765 {
 			t.Fatal(timed, err)
 		}
 		if ip := g.externalIP(); ip.String() != "203.0.113.7" {
@@ -78,6 +92,40 @@ func TestUPnP(t *testing.T) {
 		if got != want {
 			t.Fatal(got)
 		}
+	}
+}
+
+// 공유기의 그 포트가 이미 쓰이고 있을 때 (718)
+func TestUPnPTaken(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		taken map[string]string
+		out   int
+		left  int // 지우지 않고 남아 있어야 할 것
+	}{
+		{"다른 기기가 씀", map[string]string{"8765": "192.168.0.9 game"}, 8766, 1},
+		{"다른 PC 의 모아노트 서버", map[string]string{"8765": "192.168.0.9 moanote-server", "8766": "192.168.0.9 x"}, 8767, 2},
+		{"이 PC 의 다른 프로그램", map[string]string{"8765": "127.0.0.1 other"}, 8766, 1},
+		{"지난번에 못 닫은 내 것", map[string]string{"8765": "127.0.0.1 moanote-server"}, 8765, 0},
+	} {
+		fakeRouter(t, "203.0.113.7", false, c.taken)
+		g, err := findGateway("127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, timed, err := g.open(8765)
+		if err != nil || !timed || out != c.out || len(c.taken) != c.left {
+			t.Fatal(c.name, out, timed, err, c.taken)
+		}
+	}
+	all := map[string]string{}
+	for i := 8765; i < 8775; i++ {
+		all[fmt.Sprint(i)] = "192.168.0.9 x"
+	}
+	fakeRouter(t, "203.0.113.7", false, all)
+	g, _ := findGateway("127.0.0.1")
+	if _, _, err := g.open(8765); err != errTaken || len(all) != 10 {
+		t.Fatal(err, len(all))
 	}
 }
 
