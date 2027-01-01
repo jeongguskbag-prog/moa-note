@@ -375,9 +375,10 @@ func goOutside(port int, mine, code string) func() {
 	g, err := findGateway(mine)
 	var timed bool
 	var ip net.IP
+	out := port // 바깥에서 들어오는 포트. 공유기에서 이미 쓰이고 있으면 port 와 다를 수 있음
 	if err == nil {
 		ip = g.externalIP()
-		timed, err = g.open(port)
+		out, timed, err = g.open(port)
 	}
 	fmt.Println()
 	stop := func() {}
@@ -392,34 +393,45 @@ func goOutside(port int, mine, code string) func() {
 					case <-quit:
 						return
 					case <-t.C:
-						if _, e := g.open(port); e != nil {
+						if _, e := g.add(out, port); e != nil {
 							log.Printf("공유기 외부 접속을 이어 가지 못했어요: %v", e)
 						}
 					}
 				}
 			}()
 		}
-		stop = func() { close(quit); g.close(port) }
+		stop = func() { close(quit); g.close(out) }
 	}
 	switch {
 	case err == nil && ip != nil && public(ip):
 		fmt.Println(" 켜졌어요 (외부에서도). 휴대폰의 PC 서버 주소 칸에 아래 한 줄을 그대로 넣으세요:")
 		fmt.Println()
-		fmt.Printf("     %s:%d#%s\n", ip, port, code)
+		fmt.Printf("     %s:%d#%s\n", ip, out, code)
 		fmt.Println()
-		fmt.Printf(" 되는지 보기: 와이파이를 끈 휴대폰의 인터넷 창에  http://%s:%d/ping\n", ip, port)
+		fmt.Printf(" 되는지 보기: 와이파이를 끈 휴대폰의 인터넷 창에  http://%s:%d/ping\n", ip, out)
 		fmt.Println("   'moanote-server ok' 가 나오면 돼요")
+		if out != port {
+			fmt.Printf(" * 공유기의 %d 번은 이미 쓰이고 있어 %d 번으로 열었어요. 전과 주소가 달라졌으니 새로 알려 주세요\n", port, out)
+		}
 	case err == nil:
 		fmt.Printf(" [외부 접속 안 됨] 공유기는 열렸지만 바깥 주소가 인터넷에서 바로 닿지 않아요 (%v)\n", ip)
 		fmt.Println("   공유기가 두 개 겹쳐 있거나, 통신사가 주소를 여럿이 나눠 쓰게 한 경우예요.")
 		fmt.Println("   통신사 모뎀을 '브리지'로 바꾸거나 통신사에 공인 IP 를 물어보세요.")
 	default:
 		fmt.Printf(" [손으로 할 일이 있어요] 공유기를 자동으로 열지 못했어요: %v\n", err)
-		fmt.Println("   공유기 관리 화면에서 UPnP 를 켜고 이 프로그램을 다시 켜거나,")
-		fmt.Printf("   포트포워딩에 이렇게 넣으세요:  외부 포트 %d (TCP) → %s 포트 %d\n", port, mine, port)
-		fmt.Println("   그다음 휴대폰의 PC 서버 주소 칸에 (공인 IP 는 이 PC 에서 '내 IP' 를 검색하면 나와요):")
-		fmt.Println()
-		fmt.Printf("     공인IP:%d#%s\n", port, code)
+		if g == nil {
+			fmt.Println("   공유기 관리 화면에서 UPnP 를 켜고 이 프로그램을 다시 켜거나,")
+		}
+		fmt.Printf("   공유기의 포트포워딩에 이렇게 넣으세요:  외부 포트 %d (TCP) → %s 포트 %d\n", port, mine, port)
+		if public(ip) {
+			fmt.Println("   그다음 휴대폰의 PC 서버 주소 칸에:")
+			fmt.Println()
+			fmt.Printf("     %s:%d#%s\n", ip, port, code)
+		} else {
+			fmt.Println("   그다음 휴대폰의 PC 서버 주소 칸에 (공인 IP 는 이 PC 에서 '내 IP' 를 검색하면 나와요):")
+			fmt.Println()
+			fmt.Printf("     공인IP:%d#%s\n", port, code)
+		}
 	}
 	fmt.Println()
 	fmt.Println(" 이 PC 와 같은 와이파이에 있는 휴대폰은 이 주소로 (같은 방에서 함께 쓸 수 있어요):")

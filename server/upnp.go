@@ -152,19 +152,45 @@ func (g *gateway) externalIP() net.IP {
 
 const lease = 3600 // 초. 서버가 갑자기 꺼져도 한 시간 뒤에는 공유기가 스스로 닫음
 
-// open 은 포트를 열고, 공유기가 스스로 닫는 시간을 받아 주었는지(timed) 알려 줌
-func (g *gateway) open(port int) (timed bool, err error) {
+const mapName = "moanote-server"
+
+var errTaken = errors.New("공유기의 그 포트를 이미 다른 곳에서 쓰고 있어요")
+
+// add 는 바깥 포트 out 을 이 PC 의 port 로 잇고, 공유기가 스스로 닫는 시간을 받아 주었는지(timed) 알려 줌
+func (g *gateway) add(out, port int) (timed bool, err error) {
 	args := func(sec int) string {
-		return fmt.Sprintf("<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>TCP</NewProtocol><NewInternalPort>%d</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>moanote-server</NewPortMappingDescription><NewLeaseDuration>%d</NewLeaseDuration>", port, port, g.local, sec)
+		return fmt.Sprintf("<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>TCP</NewProtocol><NewInternalPort>%d</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>%s</NewPortMappingDescription><NewLeaseDuration>%d</NewLeaseDuration>", out, port, g.local, mapName, sec)
 	}
 	b, err := g.call("AddPortMapping", args(lease))
-	if err == nil {
-		return true, nil
+	timed = err == nil
+	if err != nil && between(b, "errorCode>", "<") == "725" { // 시간 제한을 모르는 공유기
+		b, err = g.call("AddPortMapping", args(0))
 	}
-	if between(b, "errorCode>", "<") == "725" { // 시간 제한을 모르는 공유기
-		_, err = g.call("AddPortMapping", args(0))
+	if err != nil && between(b, "errorCode>", "<") == "718" {
+		err = errTaken
 	}
-	return false, err
+	return timed, err
+}
+
+// open 은 port 와 같은 바깥 포트를 열고, 이미 쓰이고 있으면 다음 번호를 차례로 써 봄. 열린 바깥 포트를 돌려줌.
+// 남의 것은 지우지 않음. 이 PC 의 이 프로그램이 지난번에 열고 못 닫은 것만 지우고 다시 엶
+func (g *gateway) open(port int) (out int, timed bool, err error) {
+	for out = port; out < port+10 && out <= 65535; out++ {
+		if timed, err = g.add(out, port); err == errTaken && g.leftover(out) {
+			g.close(out)
+			timed, err = g.add(out, port)
+		}
+		if err != errTaken {
+			return out, timed, err
+		}
+	}
+	return 0, false, err
+}
+
+// 그 바깥 포트가 이 PC 에서 이 프로그램이 열어 둔 것인지
+func (g *gateway) leftover(out int) bool {
+	b, err := g.call("GetSpecificPortMappingEntry", fmt.Sprintf("<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>TCP</NewProtocol>", out))
+	return err == nil && between(b, "NewInternalClient>", "<") == g.local && between(b, "NewPortMappingDescription>", "<") == mapName
 }
 
 func (g *gateway) close(port int) {
