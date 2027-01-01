@@ -1,0 +1,136 @@
+name: PC build
+
+# 모아노트 PC 프로그램(Windows·Mac)을 만들고, 진짜 Windows·Mac 에서 켜서 시험한다 (pc/e2e.cjs).
+# 결과는 Actions → 이 실행 → Artifacts "moanote-pc-windows", "moanote-pc-mac" 에서 받음.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths: ["pc/**", "app/src/main/assets/www/**", ".github/workflows/pc.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Cache LibreDWG (DWG converter)
+        id: ldwg
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/www/libredwg
+          key: libredwg-${{ hashFiles('scripts/build-libredwg.sh') }}
+      - name: Set up Emscripten
+        if: steps.ldwg.outputs.cache-hit != 'true'
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+      - name: Build LibreDWG dwg2dxf (WebAssembly)
+        if: steps.ldwg.outputs.cache-hit != 'true'
+        run: bash scripts/build-libredwg.sh
+      - name: Fetch HWP and PDF engines
+        run: bash scripts/fetch-engines.sh
+      - name: Build
+        run: bash pc/build.sh windows mac
+      - name: Vet
+        working-directory: pc
+        run: go vet . && GOOS=windows go vet . && GOOS=darwin go vet .
+      - name: Server for the test
+        working-directory: server
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          GOOS=windows GOARCH=amd64 go build -o ../dist/srv/srv.exe .
+          GOOS=darwin GOARCH=arm64 go build -o ../dist/srv/srv-mac .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          path: dist/
+          retention-days: 1
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: dist
+      - run: npm install --no-save --prefix e2e playwright-core@1.56.1
+      - name: Test with Edge
+        shell: bash
+        env:
+          SHOTS: shots
+        run: mkdir -p shots && PW="$(pwd -W)/e2e/node_modules/playwright-core" node pc/e2e.cjs dist/pc/MoaNote.exe dist/srv/srv.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-windows
+          path: shots/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moanote-pc-windows
+          path: dist/pc/MoaNote.exe
+
+  mac:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: dist
+      - name: Make MoaNote.app
+        run: |
+          V="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)"
+          A=dist/MoaNote.app/Contents; mkdir -p $A/MacOS $A/Resources icon.iconset
+          lipo -create dist/pc/mac-arm64 dist/pc/mac-amd64 -output $A/MacOS/MoaNote && chmod +x $A/MacOS/MoaNote
+          for s in 16 32 128 256; do sips -z $s $s pc/icon.png --out icon.iconset/icon_${s}x${s}.png >/dev/null; done
+          iconutil -c icns icon.iconset -o $A/Resources/icon.icns
+          cat > $A/Info.plist <<EOT
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>모아노트</string>
+          <key>CFBundleDisplayName</key><string>모아노트</string>
+          <key>CFBundleIdentifier</key><string>com.jeongguskbag.moanote.pc</string>
+          <key>CFBundleExecutable</key><string>MoaNote</string>
+          <key>CFBundleIconFile</key><string>icon</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>$V</string>
+          <key>CFBundleVersion</key><string>$V</string>
+          <key>LSMinimumSystemVersion</key><string>11.0</string>
+          <key>LSUIElement</key><true/>
+          </dict></plist>
+          EOT
+          plutil -lint $A/Info.plist
+          codesign --force --deep -s - dist/MoaNote.app && codesign --verify --deep --strict dist/MoaNote.app
+          ditto -c -k --keepParent dist/MoaNote.app dist/MoaNote-mac.zip
+      - run: npm install --no-save --prefix e2e playwright-core@1.56.1
+      - name: Test with Chrome
+        env:
+          SHOTS: shots
+        run: |
+          mkdir -p shots; chmod +x dist/srv/srv-mac
+          PW="$PWD/e2e/node_modules/playwright-core" node pc/e2e.cjs dist/MoaNote.app/Contents/MacOS/MoaNote dist/srv/srv-mac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mac
+          path: shots/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moanote-pc-mac
+          path: dist/MoaNote-mac.zip

@@ -220,10 +220,13 @@ $('fileInput').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
   if (HW.link) { const n = HW.link; HW.link = null; if (files[0]) await linkOrig(n, new Uint8Array(await files[0].arrayBuffer()), files[0].name, files[0].type); return; }
+  await importAll(files);
+});
+async function importAll(files) {
   let last = null;
   for (const f of files) last = await importBytes(new Uint8Array(await f.arrayBuffer()), f.name, f.type) || last;
-  if (last) openNote(last.id);
-});
+  if (last) { renderGrid(); openNote(last.id); }
+}
 
 function detectKind(bytes, name, mime) {
   const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase() || '';
@@ -1150,6 +1153,39 @@ const endPinch = (e) => {
 };
 $('pages').addEventListener('touchend', endPinch);
 $('pages').addEventListener('touchcancel', endPinch);
+
+// 마우스·키보드 (PC 프로그램, 키보드를 붙인 태블릿): Ctrl+휠 확대, Ctrl+Z·Y, Ctrl+더하기·빼기·0, Esc
+let wheelT = 0;
+function zoomTo(s, x, y) {
+  const fit = computeFitScale();
+  zoomAt(Math.max(Math.min(fit * 0.6, 0.3), Math.min(4, s)), x, y);
+  clearTimeout(wheelT);
+  wheelT = setTimeout(() => { if (E.note) E.els.forEach((pe, i) => { if (pe.drawn) drawPageEl(i); }); }, 160);
+}
+$('pages').addEventListener('wheel', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || !E.note) return;
+  e.preventDefault();
+  zoomTo(E.scale * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.0035), e.clientX, e.clientY);
+}, { passive: false });
+window.addEventListener('keydown', (e) => {
+  if (e.isComposing || HW.frame) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '') || e.target.isContentEditable;
+  if (e.key === 'Escape') { if (typing && !document.querySelector('.sheet:not([hidden])')) e.target.blur(); else if (document.querySelector('.sheet:not([hidden])') || !$('phView').hidden) window.moaApp.handleBack(); return; }
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 's') { e.preventDefault(); if (E.note) { flushSave(); toast('노트는 쓰는 대로 저장돼요'); } return; }
+  if (!E.note) return;
+  const r = $('pages').getBoundingClientRect(), mx = r.left + r.width / 2, my = r.top + r.height / 2;
+  if (k === '=' || k === '+') { e.preventDefault(); zoomTo(E.scale * 1.2, mx, my); return; }
+  if (k === '-') { e.preventDefault(); zoomTo(E.scale / 1.2, mx, my); return; }
+  if (k === '0') { e.preventDefault(); zoomTo(computeFitScale(), mx, my); return; }
+  if (typing || document.querySelector('.sheet:not([hidden])')) return;
+  const back = k === 'z' && !e.shiftKey, fwd = k === 'y' || (k === 'z' && e.shiftKey);
+  if (!back && !fwd) return;
+  e.preventDefault();
+  const b = $(back ? 'undo' : 'redo');
+  if (!b.disabled) swapHistory(back ? E.undo : E.redo, back ? E.redo : E.undo);
+});
 
 /** 배율을 s 로 바꾸되 손가락 사이(ax, ay) 아래 내용이 그 자리에 머물게. (dx, dy) 만큼 함께 옮김 */
 function zoomAt(s, ax, ay, dx = 0, dy = 0) {
@@ -2527,7 +2563,7 @@ function collabStop() {
   const was = C.on;
   collabReset();
   document.body.classList.remove('collabOn');
-  if (was) toast('함께 쓰기를 끝냈어요 · 노트는 내 휴대폰에 그대로 남아요');
+  if (was) toast('함께 쓰기를 끝냈어요 · 노트는 내 기기에 그대로 남아요');
   collabUI();
 }
 const rnd = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b % 10).join('');
@@ -2668,12 +2704,12 @@ function collabUI() {
       h += `<div class="picked">📄 <b>${esc((pick.title || '제목 없음') + extOf(pick))}</b>${C.from === 'editor' ? '' : ' <button data-c="unpick" class="link">다른 노트</button>'}</div>`;
       h += `<div class="title sub">💻 PC 서버로 (멀리 있어도 돼요)</div>${addrBox}<button data-c="openLan" class="wide main">방 열기 → 방 번호 받기</button>`;
       h += '<p class="muted small">방 번호는 방을 열면 이 화면에 나와요. 그 번호를 함께 쓸 사람에게 알려 주세요</p>' + addrHelp;
-      h += '<div class="title sub">📡 근처 휴대폰끼리 (PC·인터넷 없이)</div><button data-c="openNearby" class="wide">근처 방 열기</button>';
-      h += '<p class="muted small">블루투스·와이파이 직접 연결로 (10m 안팎). 내 휴대폰이 방이 돼요</p>';
+      if (host.collabNearbyHost) h += '<div class="title sub">📡 근처 휴대폰끼리 (PC·인터넷 없이)</div><button data-c="openNearby" class="wide">근처 방 열기</button>'
+        + '<p class="muted small">블루투스·와이파이 직접 연결로 (10m 안팎). 내 휴대폰이 방이 돼요</p>';
     } else if (C.view === 'join') {
       h += `<div class="title sub">💻 PC 서버 방</div>${addrBox}<input id="collabRoom" placeholder="방 번호 6자리 (연 사람에게 받기)" value="${esc(C.roomIn)}" inputmode="numeric" maxlength="6" autocomplete="off"><button data-c="joinLan" class="wide main">방에 들어가기</button>`;
       h += '<p class="muted small">받은 글이 있으면 주소 칸에 통째로 붙여 넣으세요. 방 번호까지 채워져요</p>' + addrHelp;
-      h += '<div class="title sub">📡 근처 방</div><button data-c="find" class="wide">근처 방 찾기</button>';
+      if (host.collabNearbyFind) h += '<div class="title sub">📡 근처 방</div><button data-c="find" class="wide">근처 방 찾기</button>';
     }
     h += `<p class="muted small">내 이름: ${esc(myName() || '(처음 들어갈 때 물어봐요)')} <button data-c="rename" class="link">바꾸기</button></p>`;
   }
@@ -2706,7 +2742,7 @@ onTap($('collabSheet'), async (e) => {
     }
     case 'stopFind': if (host.collabStop) host.collabStop(); collabReset(); collabUI(); break;
     case 'joinEp': collabJoinNearby(b.dataset.ep); break;
-    case 'stop': if (await ask({ title: '함께 쓰기를 끝낼까요? 노트는 내 휴대폰에 남아요', confirm: true })) collabStop(); break;
+    case 'stop': if (await ask({ title: '함께 쓰기를 끝낼까요? 노트는 내 기기에 남아요', confirm: true })) collabStop(); break;
     case 'rename': { const n = await ask({ title: '함께 쓸 때 보일 내 이름', value: myName() }); if (n && n.trim()) { try { localStorage.setItem('moa.myName', n.trim().slice(0, 20)); } catch { /* 무시 */ } collabUI(); } break; }
     default: break;
   }
@@ -2718,6 +2754,8 @@ window.moaApp = {
   hostReading(name) { if (name === null) busy(false); else busy(true, `${name || '파일'} 읽는 중…`); },
   /** 함께 쓰기: 앱(근처 연결·PC 서버)이 알려 주는 상태·사람·받은 내용 */
   collab: { ev: (type, json) => collabEvent(type, json) },
+  /** PC 프로그램: 창에 끌어다 놓은 파일들 */
+  async importFiles(files) { if (E.note) await closeNote(); await importAll(files); },
   /** 앱이 고른(또는 다른 앱에서 받은) 파일을 /__doc__/current 로 넣어 두고 부름 */
   async importFromHost(name, mime) {
     let note = null;

@@ -13,3 +13,7 @@ app/src/main/assets/www/pdfjs/
 app/src/main/assets/www/qpdf/
 # DWG 변환기(LibreDWG, GPL)는 빌드할 때 scripts/build-libredwg.sh 로 소스에서 만듦
 app/src/main/assets/www/libredwg/
+# PC 프로그램을 만들 때 생기는 것
+pc/www.zip
+pc/*.syso
+dist/
