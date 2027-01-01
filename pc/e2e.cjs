@@ -64,8 +64,9 @@ const gone = (c, ms) => Promise.race([c.done.then(() => true), sleep(ms).then(()
   const n0 = await dark(a);
   await a.mouse.move(r.x - 80, r.y); await a.mouse.down(); for (let i = 0; i < 12; i++) await a.mouse.move(r.x - 80 + i * 14, r.y + (i % 3) * 12); await a.mouse.up();
   await sleep(200); const n1 = await dark(a); ok(n1 > n0, '마우스로 쓰기', `${n0}→${n1}`);
-  await a.keyboard.press('Control+z'); await sleep(200); ok(await dark(a) === n0, 'Ctrl+Z');
-  await a.keyboard.press('Control+y'); await sleep(200); ok(await dark(a) === n1, 'Ctrl+Y');
+  const mac = process.platform === 'darwin'; // Mac 은 ⌘Z, ⌘⇧Z
+  await a.keyboard.press(mac ? 'Meta+z' : 'Control+z'); await sleep(200); ok(await dark(a) === n0, '되돌리기 단축키');
+  await a.keyboard.press(mac ? 'Meta+Shift+z' : 'Control+y'); await sleep(200); ok(await dark(a) === n1, '다시 하기 단축키');
   const wid = () => a.evaluate(() => document.querySelector('.page').getBoundingClientRect().width);
   const w0 = await wid(); await a.mouse.move(r.x, r.y); await a.keyboard.down('Control'); await a.mouse.wheel(0, -240); await a.keyboard.up('Control'); await sleep(300);
   const w1 = await wid(); ok(w1 > w0 * 1.1, 'Ctrl+휠 확대', `${w0}→${w1}`);
