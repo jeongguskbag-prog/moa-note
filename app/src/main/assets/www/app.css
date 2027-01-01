@@ -137,6 +137,7 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 #collabBox .pickList { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow: auto; }
 #collabBox .pickList button { flex: none; padding: 0 14px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #collabBox .picked { padding: 10px 12px; border-radius: 12px; background: var(--bg); overflow-wrap: anywhere; }
+#collabBox .warn { padding: 10px 12px; border-radius: 12px; background: #fef3c7; color: #78350f; }
 #collabBox .pin { font-size: 18px; margin: 8px 0; padding: 10px 12px; border-radius: 12px; background: #ecfdf5; color: #065f46; }
 #collabBox .pin b { font-size: 28px; letter-spacing: 4px; margin-left: 6px; }
 #collabBox .peers { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }

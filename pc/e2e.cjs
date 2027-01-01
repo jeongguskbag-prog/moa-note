@@ -126,14 +126,20 @@ const gone = (c, ms) => Promise.race([c.done.then(() => true), sleep(ms).then(()
       await a.locator('#collabBox [data-c=pick]', { hasText: 'sample-plan-2018' }).first().click(); await a.fill('#collabAddr', where); await a.click('#collabBox [data-c=openLan]'); await name(a, '사무실');
       await a.waitForSelector('#collabBox .pin b'); const room = await a.textContent('#collabBox .pin b');
       await a.waitForFunction(() => /연결됨/.test(document.querySelector('#collabBox').textContent)); if (mode === '2') await shot(a, 'pc-collab');
+      if (mode === '1') { // 번호를 틀리면 빈 방
+        await open(b, 'join'); await b.fill('#collabAddr', where); await b.fill('#collabRoom', room === '111111' ? '222222' : '111111'); await b.click('#collabBox [data-c=joinLan]'); await name(b, '현장');
+        ok(await b.waitForSelector('#collabBox .warn').catch(() => null), '빈 방이면 "아무도 없어요" 안내'); await shot(b, 'pc-empty');
+        await b.click('#collabBox [data-c=stop]'); await b.click('#askSheet [data-c=ok]'); await sleep(400); if (await b.evaluate(() => !document.querySelector('#collabSheet').hidden)) await b.click('#collabBox [data-c=close]');
+      }
       await open(b, 'join'); await b.fill('#collabAddr', where); await b.fill('#collabRoom', room); await b.click('#collabBox [data-c=joinLan]'); await name(b, '현장');
       await editor(b); await sleep(1500); await a.click('#collabBox [data-c=close]').catch(() => {}); await b.click('#collabBox [data-c=close]').catch(() => {});
+      if (mode === '2') { await b.click('#collabBtn'); ok(/총 2명/.test(await b.textContent('#collabBox')), '총 인원 표시'); await shot(b, 'pc-two'); await b.click('#collabBox [data-c=close]'); }
       const d0 = await dark(b); await a.click('#tools [data-tool=pen]');
       await a.mouse.move(r.x, r.y + 60); await a.mouse.down(); for (let i = 0; i < 10; i++) await a.mouse.move(r.x + i * 12, r.y + 60 + (i % 2) * 20 + (mode === '2' ? 40 : 0)); await a.mouse.up();
       let d1 = d0; for (let i = 0; i < 20 && d1 <= d0; i++) { await sleep(300); d1 = await dark(b); }
       ok(d1 > d0, `${tag}: 한쪽에서 쓴 것이 다른 쪽에 보임`, `${d0}→${d1}`);
       for (const p of [a, b]) { await p.click('#collabBtn'); await p.click('#collabBox [data-c=stop]'); await p.click('#askSheet [data-c=ok]'); await sleep(300); if (await p.evaluate(() => !document.querySelector('#collabSheet').hidden)) await p.click('#collabBox [data-c=close]'); await home(p); }
-      sv.kill();
+      sv.kill(); if (process.env.SRVLOG) fs.writeFileSync(process.env.SRVLOG + mode, out);
     }
   }
 

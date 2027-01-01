@@ -20,10 +20,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const maxMembers = 4
@@ -79,6 +81,47 @@ func (r *room) broadcastMembers() {
 	}
 }
 
+// 지금 전체 몇 명이 어느 방에 있는지 (들어오고 나갈 때마다 창에 보여 줌)
+func status() string {
+	roomsMu.Lock()
+	all := make(map[string]*room, len(rooms))
+	ids := []string{}
+	for k, r := range rooms {
+		all[k] = r
+		ids = append(ids, k)
+	}
+	roomsMu.Unlock()
+	sort.Strings(ids)
+	total, open, alone := 0, 0, 0
+	lines := ""
+	for _, k := range ids {
+		r := all[k]
+		names := []string{}
+		r.mu.Lock()
+		for _, x := range r.members {
+			names = append(names, x.name)
+		}
+		r.mu.Unlock()
+		if len(names) == 0 {
+			continue
+		}
+		total += len(names)
+		open++
+		if len(names) == 1 {
+			alone++
+		}
+		lines += fmt.Sprintf("       방 %s : %d명 - %s\n", k, len(names), strings.Join(names, ", "))
+	}
+	if total == 0 {
+		return "   ▶ 지금 전체 0명"
+	}
+	s := fmt.Sprintf("   ▶ 지금 전체 %d명 (방 %d개)\n%s", total, open, lines)
+	if alone > 1 {
+		s += "       * 서로 다른 방에 혼자 있어요. 함께 쓰려면 방 번호가 같아야 해요\n"
+	}
+	return strings.TrimRight(s, "\n")
+}
+
 func validRoom(s string) bool {
 	if len(s) < 1 || len(s) > 40 {
 		return false
@@ -106,6 +149,12 @@ func stream(w http.ResponseWriter, req *http.Request, rm, name, dev string, wrap
 		return
 	}
 	r := getRoom(rm)
+	name = strings.Map(func(c rune) rune { // 이 창의 글자를 어지럽히는 제어 문자는 뺌
+		if unicode.IsControl(c) {
+			return -1
+		}
+		return c
+	}, name)
 	if len([]rune(name)) > 30 {
 		name = string([]rune(name)[:30])
 	}
@@ -129,7 +178,7 @@ func stream(w http.ResponseWriter, req *http.Request, rm, name, dev string, wrap
 	r.broadcastMembers()
 	count := len(r.members)
 	r.mu.Unlock()
-	log.Printf("[%s] 들어옴: %s (%d명)", rm, name, count)
+	log.Printf("[%s] 들어옴: %s (이 방 %d/%d명)\n%s", rm, name, count, maxMembers, status())
 	defer func() {
 		r.mu.Lock()
 		for i, x := range r.members {
@@ -141,7 +190,7 @@ func stream(w http.ResponseWriter, req *http.Request, rm, name, dev string, wrap
 		}
 		left := len(r.members)
 		r.mu.Unlock()
-		log.Printf("[%s] 나감: %s (%d명)", rm, name, left)
+		log.Printf("[%s] 나감: %s (이 방 %d/%d명)\n%s", rm, name, left, maxMembers, status())
 	}()
 
 	h := w.Header()
