@@ -2682,8 +2682,10 @@ function collabUI() {
     h += `<p>${how} · <b>${C.state === 'connected' || C.peers.length ? '연결됨' : C.mode === 'nearbyHost' ? '방 열림 · 들어오기를 기다리는 중' : '연결하는 중…'}</b></p>`;
     if (C.mode === 'nearbyHost') h += `<div class="pin">방 번호 <b>${C.pin}</b></div><p class="muted small">함께 쓸 사람: 모아노트 ＋ → 👥 함께 쓰기 → 방에 들어가기 → 근처 방 찾기 → 이 방을 누르고 위 번호를 넣어요</p>`;
     if (C.mode === 'lan') h += `<div class="pin">방 번호 <b>${C.room}</b></div><p class="muted small">함께 쓸 사람: ${C.addr.includes('#') ? '' : '같은 와이파이에서 '}모아노트 ＋ → 👥 함께 쓰기 → 방에 들어가기 → PC 서버 에 주소 <b style="word-break:break-all">${esc(C.addr)}</b> 와 위 방 번호를 넣어요</p><button data-c="invite" class="wide">📋 주소와 방 번호 복사 (문자·카톡으로 보내기)</button>`;
-    if (!C.has) h += `<p class="muted">${C.pendingFull ? `쪽 그림 받는 중… (남은 ${C.wantBlobs.size}장)` : '노트를 받는 중…'}</p>`;
-    h += `<div class="title sub">함께 쓰는 사람 ${names.length}명</div><div class="peers">${names.map((n) => `<span>${esc(n)}</span>`).join('') || '<span class="muted">아직 없어요</span>'}</div>`;
+    const empty = !C.has && C.mode === 'lan' && C.state === 'connected' && C.peers.length <= 1;
+    if (empty) h += '<p class="warn"><b>이 방에는 아직 아무도 없어요.</b><br>위 방 번호가 방을 연 사람 화면의 번호와 같은지 확인해 주세요. 방을 연 사람이 나갔다면 다시 열고 새 번호를 받아야 해요.</p>';
+    else if (!C.has) h += `<p class="muted">${C.pendingFull ? `쪽 그림 받는 중… (남은 ${C.wantBlobs.size}장)` : '노트를 받는 중…'}</p>`;
+    h += `<div class="title sub">지금 함께 쓰는 사람: 총 ${names.length}명 <span class="muted small">(최대 4명)</span></div><div class="peers">${names.map((n) => `<span>${esc(n)}</span>`).join('') || '<span class="muted">아직 없어요</span>'}</div>`;
     h += '<p class="muted small">펜을 떼면 다른 사람 화면에도 바로 나타나요. 글자 상자는 쓰는 대로 보여요.</p>';
     h += '<button data-c="stop" class="wide danger">함께 쓰기 끝내기</button>';
   } else if (C.mode === 'find') {

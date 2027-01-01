@@ -129,6 +129,29 @@ func TestUPnPTaken(t *testing.T) {
 	}
 }
 
+func TestStatus(t *testing.T) {
+	roomsMu.Lock()
+	old := rooms
+	rooms = map[string]*room{
+		"214018": {members: []*member{{name: "가"}}},
+		"800547": {members: []*member{{name: "나"}}},
+		"111111": {},
+	}
+	roomsMu.Unlock()
+	defer func() { roomsMu.Lock(); rooms = old; roomsMu.Unlock() }()
+	s := status()
+	for _, want := range []string{"전체 2명 (방 2개)", "방 214018 : 1명 - 가", "방 800547 : 1명 - 나", "서로 다른 방"} {
+		if !strings.Contains(s, want) {
+			t.Fatal(want, s)
+		}
+	}
+	rooms["214018"].members = append(rooms["214018"].members, &member{name: "나"})
+	rooms["800547"].members = nil
+	if s = status(); !strings.Contains(s, "전체 2명 (방 1개)") || !strings.Contains(s, "2명 - 가, 나") || strings.Contains(s, "서로 다른") || strings.Contains(s, "111111") {
+		t.Fatal(s)
+	}
+}
+
 func TestPublic(t *testing.T) {
 	for s, want := range map[string]bool{"8.8.8.8": true, "192.168.0.1": false, "10.1.1.1": false, "100.72.3.4": false, "172.20.0.1": false, "0.0.0.0": false} {
 		if public(net.ParseIP(s)) != want {
