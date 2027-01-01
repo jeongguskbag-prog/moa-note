@@ -39,6 +39,13 @@ cd server && go build -o moanote-server .   # 또는 Actions → "Server build" 
 ./moanote-server            # 켤 때 같은 와이파이/외부를 물음. -local, -external, -newcode, -port 8765 (기본)
 ```
 
+## PC 프로그램 (pc/)
+휴대폰 앱의 화면(`assets/www`)을 그대로 담은 Go 프로그램 하나. `127.0.0.1:47865` 로 화면을 내주고 Edge·Chrome 의 전용 창(`--app`, 별도 프로필)으로 띄움. 노트는 `LocalAppData\MoaNote`(Mac `~/Library/Application Support/MoaNote`)에 저장. `pc/host.js` 가 안드로이드의 `MoaHost` 자리를, `pc/link.go` 가 `LanLink.kt` 자리를 맡음.
+```bash
+bash pc/build.sh windows mac linux   # → dist/pc/  (Actions → "PC build" 는 실제 Windows·Mac 에서 시험까지)
+node pc/e2e.cjs dist/pc/moanote-linux <moanote-server>   # 켜서 해 보는 시험
+```
+
 ## 빌드
 ```bash
 bash scripts/fetch-engines.sh   # 엔진 받기 (한 번)
