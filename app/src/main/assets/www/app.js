@@ -983,7 +983,7 @@ const PALETTE = {
 async function openNote(id) {
   const n = H.notes.find((x) => x.id === id) || await dbGet('notes', id);
   if (!n) { toast('노트를 찾지 못했어요'); return; }
-  E.note = n; E.undo = []; E.redo = [];
+  E.note = n; E.undo = []; E.redo = []; WHO.on = false;
   $('noteTitle').value = n.title || '';
   $('home').hidden = true; $('editor').hidden = false;
   document.body.dataset.screen = 'editor';
@@ -1083,7 +1083,7 @@ function redrawInk(i) {
   const g = pe.ink.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, pe.ink.width, pe.ink.height);
   g.setTransform(k, 0, 0, k, 0, 0);
-  for (const s of pg.strokes) drawStroke(g, s);
+  for (const s of pg.strokes) if (WHO.on) whoStroke(g, s); else drawStroke(g, s);
 }
 // 화면 너비가 바뀔 때(가로·세로 돌리기)만 맞춤 배율로 다시 배치. 키보드가 올라오는 건 무시(확대 상태 유지)
 let lastW = 0;
@@ -1097,6 +1097,7 @@ window.addEventListener('resize', () => {
 
 // 도구
 function setTool(t) {
+  if (WHO.on && t !== 'scroll') whoShow(false); // 다른 도구를 고르면 '누가 썼는지' 는 끔
   E.tool = t;
   document.body.dataset.tool = t;
   for (const b of document.querySelectorAll('#tools [data-tool]')) b.classList.toggle('on', b.dataset.tool === t);
@@ -1105,6 +1106,7 @@ function setTool(t) {
 }
 function buildPenBar() {
   const bar = $('penBar'), t = E.tool;
+  if (WHO.on) { bar.innerHTML = whoBar(); return; }
   if (t === 'text') { bar.innerHTML = '<span class="hint">글자를 넣을 곳을 누르세요 · 쓴 글자를 누르면 고칠 수 있어요</span>'; return; }
   if (t === 'dmg') {
     bar.innerHTML = `<button class="dl" data-dlist="1">📋 물량표·보고서</button><span class="vsep"></span>${Object.entries(DMG).map(([k, x]) => `<button class="dt${k === D.type ? ' on' : ''}" style="--c:${x.color}" data-dt="${k}">${x.name}</button>`).join('')}`;
@@ -1136,6 +1138,8 @@ onTap($('tools'), (e) => {
 onTap($('penBar'), (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.dataset.who === 'off') { whoShow(false); return; }
+  if (b.dataset.who === 'log') { openWorkLog(E.note); return; }
   if (b.dataset.dlist) { dmgOpenList(E.note); return; }
   if (b.dataset.dt) { D.type = b.dataset.dt; buildPenBar(); return; }
   const st = E.style[E.tool];
@@ -1170,12 +1174,12 @@ function onDown(e) {
   checkpoint(i);
   if (E.tool === 'eraser') { p.erased = 0; eraseAt(i, pt(e, e.currentTarget)); return; }
   if (E.tool === 'dmg') {
-    p.stroke = { tool: 'dmg', color: DMG[D.type].color, width: 2.4, pts: [pt(e, e.currentTarget)], dmg: { type: D.type } };
+    p.stroke = { tool: 'dmg', color: DMG[D.type].color, width: 2.4, pts: [pt(e, e.currentTarget)], dmg: { type: D.type }, ...byMe() };
     E.note.pages[i].strokes.push(p.stroke);
     return;
   }
   const st = E.style[E.tool];
-  p.stroke = { tool: E.tool, color: st.color, width: st.width, pts: [pt(e, e.currentTarget)] };
+  p.stroke = { tool: E.tool, color: st.color, width: st.width, pts: [pt(e, e.currentTarget)], ...byMe() };
   E.note.pages[i].strokes.push(p.stroke);
   redrawInk(i);
 }
@@ -1363,9 +1367,10 @@ function addTextEl(i, t) {
   show();
   el.dataset.id = t.id;
   placeTextEl(el, t, i);
+  if (WHO.on && whoOf(t)) el.style.boxShadow = `0 0 0 2px ${whoColor(whoOf(t))}`;
   let snap = null;
   el.addEventListener('focus', () => { snap = clone(E.note.pages[i]); });
-  el.addEventListener('input', () => { const now = el.innerText.replace(/\n$/, ''); if (t.m) t.m = moveMarks(t.m, t.text, now); t.text = now; t.w = el.offsetWidth / E.scale; scheduleSave(); });
+  el.addEventListener('input', () => { const now = el.innerText.replace(/\n$/, ''); if (t.m) t.m = moveMarks(t.m, t.text, now); t.text = now; t.at = Date.now(); t.eb = t.by === myName() ? '' : myName(); t.w = el.offsetWidth / E.scale; scheduleSave(); });
   el.addEventListener('blur', () => {
     const pg = E.note.pages[i];
     if (!t.text.trim()) { pg.texts = pg.texts.filter((x) => x !== t); el.remove(); } else if (t.m) show();
@@ -1381,7 +1386,7 @@ function placeTextEl(el, t, i) {
   el.style.maxWidth = `${Math.max(60, (E.note.pages[i].w - t.x - 8) * E.scale)}px`;
 }
 function newText(i, x, y) {
-  const t = { id: uid(), x, y: y - 10, text: '', size: 18, color: E.style.pen.color, w: 0 };
+  const t = { id: uid(), x, y: y - 10, text: '', size: 18, color: E.style.pen.color, w: 0, ...byMe() };
   E.note.pages[i].texts.push(t);
   const el = addTextEl(i, t);
   setTimeout(() => el.focus(), 0);
@@ -1472,6 +1477,9 @@ function openNoteMenu(n) {
   for (const b of $('noteMenu').querySelectorAll('.unlockedOnly')) b.hidden = !n.unlocked;
   $('dmgToggle').textContent = dmgOn ? '🔧 손상 조사 도구 끄기' : '🔧 손상 조사 도구 켜기 (균열·백태·박락…)';
   for (const b of $('noteMenu').querySelectorAll('.mdOnly')) b.hidden = !hasMarkdown(n);
+  const wrote = n.pages.some((p) => p.strokes.some(whoOf) || p.texts.some(whoOf));
+  for (const b of $('noteMenu').querySelectorAll('.whoOnly')) b.hidden = !wrote || (b.classList.contains('editorOnly') && E.note !== n);
+  for (const b of $('noteMenu').querySelectorAll('.logOnly')) b.hidden = !(n.log && n.log.length);
   for (const b of $('noteMenu').querySelectorAll('.dmgOnly')) b.hidden = !dmgHas(n);
   $('noteMenu').hidden = false;
 }
@@ -1491,6 +1499,8 @@ onTap($('noteMenu'), async (e) => {
     case 'savePdf': exportPdf(n, 'save'); break;
     case 'print': printNote(n); break;
     case 'md': await cleanMarkdown(n); break;
+    case 'who': whoShow(true); break;
+    case 'log': openWorkLog(n); break;
     case 'collab': openCollab('editor'); break;
     case 'addPage': addPage(); break;
     case 'delPage': deletePage(); break;
@@ -2311,14 +2321,17 @@ function dmgInfo() {
   saveNote(n);
   return n.dmgInfo;
 }
-const dmgRow = (x, max = 4) => [x.no, `${x.i + 1}`, x.d.part || '', dmgType(x.d).name, x.d.w || '', x.d.b || '', x.d.l || '', x.d.n || 1, dmgQty(x.d) == null ? '미입력' : qtyText(dmgQty(x.d), max), dmgUnit(x.d), x.ph || '', x.d.memo || ''];
-const DMG_HEAD = ['번호', '쪽', '부재·위치', '손상 종류', '폭(mm)', '가로(m)', '길이·세로(m)', '개소', '물량', '단위', '사진', '메모'];
+const dmgRow = (x, max = 4) => [x.no, `${x.i + 1}`, x.d.part || '', dmgType(x.d).name, x.d.w || '', x.d.b || '', x.d.l || '', x.d.n || 1, dmgQty(x.d) == null ? '미입력' : qtyText(dmgQty(x.d), max), dmgUnit(x.d), x.ph || '', whoOf(x.s), x.d.memo || ''];
+const DMG_HEAD = ['번호', '쪽', '부재·위치', '손상 종류', '폭(mm)', '가로(m)', '길이·세로(m)', '개소', '물량', '단위', '사진', '작성자', '메모'];
 /** 엑셀에서 바로 열리는 표 (CSV). 글자가 수식으로 바뀌지 않게 막음 */
-function dmgCsv(n, f) {
+function csvBytes(rows) {
   const q = (v) => { let t = String(v); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(t)) t = `'${t}`; return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  return new TextEncoder().encode(`\ufeff${rows.map((r) => r.map(q).join(',')).join('\r\n')}\r\n`);
+}
+function dmgCsv(n, f) {
   const list = dmgPhotoNos(dmgList(n)), rows = [['손상물량표'], ['시설물', f.bridge], ['점검자', f.who], ['점검일', f.date], [], DMG_HEAD, ...list.map((x) => dmgRow(x, 8)), [], ['종류별 합계'], ['손상 종류', '건수', '개소', '물량', '단위', '크기 미입력'],
     ...dmgSums(list).map((r) => [dmgType(r.d).name, r.cnt, r.ea, qtyText(r.sum, 8), dmgUnit(r.d), r.miss])];
-  return new TextEncoder().encode(`\ufeff${rows.map((r) => r.map(q).join(',')).join('\r\n')}\r\n`);
+  return csvBytes(rows);
 }
 /** 보고서: 요약 → 손상이 있는 도면 쪽 → 손상물량표 → 사진대지 */
 async function dmgReport(n, f) {
@@ -2352,7 +2365,7 @@ async function dmgReport(n, f) {
     const pg = n.pages[i], c = await renderPageTo(pg, BG_W / pg.w);
     await add(c, pg.w, pg.h);
   }
-  const w = [34, 26, 118, 62, 54, 54, 86, 36, 58, 34, 44, 92], per = 34;
+  const w = [34, 26, 100, 62, 54, 54, 80, 36, 58, 34, 44, 50, 66], per = 34;
   for (let k = 0; k < list.length; k += per) {
     const { c, g } = sheet();
     text(g, `손상물량표${list.length > per ? ` (${k / per + 1}/${Math.ceil(list.length / per)})` : ''}`, M, 60, 20, true);
@@ -2412,7 +2425,7 @@ onTap($('dmgListSheet'), async (e) => {
 const C = {
   on: false, mode: '', state: '', self: '', hub: '', peers: [], roster: null,
   noteId: null, shareId: null, has: false, holders: new Set(), pin: '', room: '', addr: '',
-  synced: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), lastJoin: 0, nth: 0, joinT: 0,
+  synced: new Map(), meta: new Map(), pnum: new Map(), pagesSig: '', title: '', queue: [], wantBlobs: new Map(), lastJoin: 0, nth: 0, joinT: 0,
   found: [], timer: 0, from: 'editor', view: '', pick: '', roomIn: '', pendingFull: null, joinPin: '',
 };
 const myName = () => { try { return localStorage.getItem('moa.myName') || ''; } catch { return ''; } };
@@ -2429,14 +2442,151 @@ const pageSig = (p) => `${p.id}:${p.w}x${Math.round(p.h)}:${p.bg.t}:${p.bg.blob 
 /** 그리는 중인 획(아직 펜을 떼지 않은 것)은 보내지 않음 */
 function liveStrokes() { const s = new Set(); for (const p of E.pointers.values()) if (p.stroke) s.add(p.stroke); return s; }
 function markSynced(note) {
-  C.synced.clear();
+  C.synced.clear(); C.meta.clear();
   for (const p of note.pages) {
     for (const s of p.strokes) if (!s.id) s.id = uid();
     C.synced.set(p.id, { s: new Set(p.strokes.map((s) => s.id)), t: new Map(p.texts.map((t) => [t.id, JSON.stringify(t)])) });
+    logSeen(p);
   }
+  C.pnum = new Map(note.pages.map((p, i) => [p.id, i + 1]));
   C.pagesSig = note.pages.map(pageSig).join('|');
   C.title = note.title || '';
 }
+// ---- 누가 썼는지·작업 기록 ----
+// 획·글자 상자: by 쓴 사람, at 쓴 시각(글자는 마지막으로 고친 시각), eb 남이 고쳤으면 고친 사람
+// note.log = [{ id, at, to, by, k, p, pid, n, d, x, of }] 함께 쓰는 동안 한 일. 각자 자기가 한 일만 적어 보내고, 받은 것은 id 로 합침
+//  k 한 일, p 쪽 번호(그때), n 획 수, d 내용, x 같은 글자·손상을 이어서 고칠 때 한 줄로 묶는 id, of 지워진 것을 쓴 사람
+const LOG_MAX = 3000, WHO = { on: false };
+const LOG_K = { open: '방을 열었어요', in: '들어왔어요', pen: '펜으로 썼어요', hl: '형광펜을 칠했어요', text: '글자를 썼어요', textEdit: '글자를 고쳤어요', textDel: '글자를 지웠어요',
+  dmg: '손상을 표시했어요', dmgEdit: '손상을 고쳤어요', dmgDel: '손상을 지웠어요', penDel: '펜 글씨를 지웠어요', hlDel: '형광펜을 지웠어요', back: '지운 것을 되살렸어요', 'page+': '쪽을 더했어요', 'page-': '쪽을 지웠어요' };
+const byMe = () => { const by = myName(); return by ? { by, at: Date.now() } : { at: Date.now() }; };
+const whoOf = (x) => x.by || x.eb || '';
+const strokeKind = (s) => (s.dmg ? 'dmg' : s.tool === 'hl' ? 'hl' : 'pen');
+const dmgWord = (d) => [dmgType(d).name, dmgSize(d), d.part].filter(Boolean).join(' ');
+const shortText = (t) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > 24 ? `${t.slice(0, 24)}…` : t; };
+/** 지워진 뒤에도 누구의 무엇이었는지 알 수 있게 적어 둠 */
+function logSeen(p) { for (const s of p.strokes) if (s.id) C.meta.set(s.id, { by: s.by || '', k: strokeKind(s), key: s.dmg ? s.dmg.key : '', d: s.dmg ? dmgWord(s.dmg) : '' }); }
+/** 한 쪽에서 내가 한 일을 logs 에 */
+function logPage(logs, note, pi, add, del, dead) {
+  const p = note.pages[pi], at = { p: pi + 1, pid: p.id }, group = new Map();
+  const count = (e, t) => { const key = `${e.k}|${e.by || ''}|${e.of || ''}`, g = group.get(key); if (g) { g.n++; g.at = Math.min(g.at, t); g.to = Math.max(g.to, t); } else group.set(key, { ...at, ...e, n: 1, at: t, to: t }); };
+  const keys = new Set(del.map((id) => (C.meta.get(id) || {}).key).filter(Boolean)), now = Date.now();
+  for (const s of add) {
+    if (s.dmg) {
+      const k = keys.delete(s.dmg.key) ? 'dmgEdit' : dead.has(s.id) ? 'back' : 'dmg';
+      logs.push({ ...at, k, d: dmgWord(s.dmg), x: s.dmg.key, ...(k === 'dmg' ? { by: s.by, at: s.at } : {}) });
+    } else if (dead.has(s.id)) count({ k: 'back' }, now);
+    else count({ k: strokeKind(s), by: s.by }, s.at || now);
+  }
+  const edited = new Set(add.filter((s) => s.dmg).map((s) => s.dmg.key));
+  for (const id of del) {
+    const m = C.meta.get(id) || { k: 'pen', by: '' };
+    if (m.k !== 'dmg') count({ k: `${m.k}Del`, of: m.by }, now);
+    else if (!edited.has(m.key)) logs.push({ ...at, k: 'dmgDel', d: m.d, of: m.by, x: `${m.key}-` });
+  }
+  logs.push(...group.values());
+  logSeen({ strokes: add });
+}
+/** 글자 상자에 한 일 */
+function logTexts(logs, pi, p, tset, tdel, was) {
+  const at = { p: pi + 1, pid: p.id }, old = (id) => { try { return JSON.parse(was.get(id) || 'null'); } catch { return null; } };
+  for (const t of tset) {
+    const o = old(t.id), blank = !o || !String(o.text).trim();
+    if (!t.text.trim() || (o && o.text === t.text)) continue;
+    logs.push({ ...at, k: blank ? 'text' : 'textEdit', d: shortText(t.text), x: t.id, ...(blank ? {} : { of: o.by || '' }) });
+  }
+  for (const id of tdel) { const o = old(id); if (o && String(o.text).trim()) logs.push({ ...at, k: 'textDel', d: shortText(o.text), of: o.by || '', x: `${id}-` }); }
+}
+/** 내가 한 일을 기록에 넣고 보냄. 이어서 한 같은 일은 한 줄로 묶음 */
+function logSend(note, list, send = true) {
+  if (!list.length) return;
+  const log = note.log || (note.log = []), out = new Set(), me = myName(), now = Date.now();
+  for (const e of list) {
+    const by = e.by || me, at = e.at || now, to = e.to || at, of = e.of && e.of !== by ? e.of : '';
+    const same = log.slice(-30).reverse().find((o) => o.mine === C.noteId && o.by === by && o.pid === (e.pid || '') && (o.of || '') === of && at - o.to < (e.x ? 180000 : 60000) &&
+      (e.x ? o.x === e.x && (o.k === e.k || (/^(text|dmg)$/.test(o.k) && e.k === `${o.k}Edit`)) : !o.x && o.k === e.k && e.n));
+    if (same) { same.to = Math.max(same.to, to); if (e.x) same.d = e.d; else same.n += e.n; out.add(same); continue; }
+    const r = { id: uid(), at, to, by, k: e.k, p: e.p || 0, pid: e.pid || '', n: e.n || 0, d: e.d || '', x: e.x || '', of, mine: C.noteId };
+    log.push(r); out.add(r);
+  }
+  if (log.length > LOG_MAX) log.splice(0, log.length - LOG_MAX);
+  if (send) collabSend({ t: 'log', list: [...out].map(({ mine, ...r }) => r) });
+  collabSave(note);
+  if (!$('logSheet').hidden) logDraw();
+}
+function logMerge(note, list) {
+  if (!Array.isArray(list) || !list.length) return;
+  const all = new Map((note.log || []).map((x) => [x.id, x]));
+  for (const r of list) {
+    if (!r || !r.id) continue;
+    const o = all.get(r.id), { mine, ...x } = r;
+    if (!o) all.set(r.id, x); else if (!o.mine && (x.to > o.to || x.n > o.n)) Object.assign(o, x);
+  }
+  note.log = [...all.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1)).slice(-LOG_MAX);
+}
+// 보기
+const whenText = (ms) => { const d = new Date(ms); return ms ? `${d.getMonth() + 1}월 ${d.getDate()}일 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '시각 기록 없음'; };
+const WHO_COLORS = ['#dc2626', '#2563eb', '#16a34a', '#d97706', '#9333ea', '#0891b2', '#db2777', '#4d7c0f'];
+function whoPeople() {
+  const m = new Map();
+  for (const p of E.note.pages) for (const x of [...p.strokes, ...p.texts]) { const w = whoOf(x); if (w) m.set(w, (m.get(w) || 0) + 1); }
+  return m;
+}
+const whoColor = (name) => WHO.color.get(name) || '#9ca3af';
+function whoStroke(g, s) {
+  const c = whoColor(whoOf(s));
+  if (s.dmg) { drawStroke(g, { tool: 'hl', color: c, width: 14, pts: s.pts }); drawStroke(g, s); } else drawStroke(g, { ...s, color: c });
+}
+function whoColors() { WHO.color = new Map([...whoPeople().keys()].sort().map((n, i) => [n, WHO_COLORS[i % WHO_COLORS.length]])); }
+function whoBar() {
+  whoColors();
+  const m = whoPeople(), none = E.note.pages.some((p) => p.strokes.some((s) => !whoOf(s)));
+  return `<button class="dl" data-who="off">✕ 끄기</button>${E.note.log && E.note.log.length ? '<button class="dl" data-who="log">🕘 작업 기록</button>' : ''}<span class="vsep"></span>${
+    [...WHO.color].map(([n, c]) => `<span class="who" style="--c:${c}">${esc(n)} <small>${m.get(n)}</small></span>`).join('')}${none ? '<span class="who" style="--c:#9ca3af">기록 없음</span>' : ''}<span class="hint">필기를 누르면 쓴 사람과 시각이 나와요</span>`;
+}
+function whoShow(on) {
+  if (!E.note || WHO.on === on) return;
+  WHO.on = on;
+  if (on) { whoColors(); setTool('scroll'); } else buildPenBar();
+  E.note.pages.forEach((p, i) => refreshPage(i));
+}
+/** 함께 쓰는 중 새 사람이 쓰면 색과 이름을 다시 */
+function whoFresh() { if (WHO.on && E.note && [...whoPeople().keys()].some((n) => !WHO.color.has(n))) { buildPenBar(); E.note.pages.forEach((p, i) => refreshPage(i)); } else if (WHO.on) buildPenBar(); }
+$('pages').addEventListener('click', (e) => {
+  const pe = WHO.on && e.target.closest('.page');
+  if (!pe) return;
+  const pg = E.note.pages[+pe.dataset.i], r = pe.getBoundingClientRect(), x = (e.clientX - r.left) / E.scale, y = (e.clientY - r.top) / E.scale;
+  let hit = null, best = 16 / E.scale;
+  for (const s of pg.strokes) s.pts.forEach((q, k) => { const o = s.pts[k - 1] || q, d = distSeg(x, y, o[0], o[1], q[0], q[1]) - (s.tool === 'hl' ? s.width / 2 : 0); if (d <= best) { best = d; hit = s; } });
+  let what = hit && (hit.dmg ? `손상 ${dmgWord(hit.dmg)}` : hit.tool === 'hl' ? '형광펜' : '펜');
+  if (!hit) for (const el of pe.querySelectorAll('.tbox')) {
+    const b = el.getBoundingClientRect();
+    if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) { hit = pg.texts.find((t) => t.id === el.dataset.id); what = '글자'; }
+  }
+  if (!hit) return;
+  const who = hit.by ? `${hit.by}${hit.eb ? ` · 고친 사람 ${hit.eb}` : ''}` : hit.eb ? `고친 사람 ${hit.eb}` : '쓴 사람 기록 없음';
+  toast(`${who} · ${whenText(hit.at)} · ${what}`, 4000);
+});
+let logNote = null;
+const logWhat = (r) => LOG_K[r.k] || r.k;
+function openWorkLog(n) { logNote = n; WHO.pick = ''; logDraw(); $('logSheet').hidden = false; }
+function logDraw() {
+  const all = (logNote && logNote.log) || [], names = [...new Set(all.map((r) => r.by))].sort();
+  const list = all.filter((r) => !WHO.pick || r.by === WHO.pick);
+  $('logWho').innerHTML = ['', ...names].map((n) => `<button type="button" data-n="${esc(n)}" class="${n === WHO.pick ? 'on' : ''}">${n ? esc(n) : '모두'}</button>`).join('');
+  $('logList').innerHTML = list.slice(-400).reverse().map((r) => `<div><small>${whenText(r.at)}</small><p><b>${esc(r.by || '이름 없음')}</b> ${r.p ? `${r.p}쪽 · ` : ''}${logWhat(r)}${r.n ? ` (${r.n}획)` : ''}${r.of ? ` · ${esc(r.of)} 님이 쓴 것` : ''}${r.d ? `<span>${esc(r.d)}</span>` : ''}</p></div>`).join('') || '<p class="muted small">아직 기록이 없어요</p>';
+  $('logMore').hidden = list.length <= 400;
+}
+onTap($('logSheet'), (e) => {
+  const b = e.target.closest('button');
+  if (e.target === $('logSheet') || (b && b.dataset.c === 'cancel')) { $('logSheet').hidden = true; return; }
+  if (!b) return;
+  if (b.dataset.n != null) { WHO.pick = b.dataset.n; logDraw(); return; }
+  if (b.dataset.c !== 'csv') return;
+  const two = (v) => String(v).padStart(2, '0');
+  const rows = [['날짜', '시각', '이름', '쪽', '한 일', '획 수', '내용', '원래 쓴 사람'], ...logNote.log.map((r) => { const d = new Date(r.at); return [`${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`, `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`, r.by, r.p || '', logWhat(r), r.n || '', r.d, r.of]; })];
+  saveBytes(csvBytes(rows), `${safeName(logNote.title || '노트')}_작업기록.csv`, 'text/csv');
+});
 // ---- 끊겼다 다시 들어올 때 합치기 ----
 // note.collab = { shareId, had, del, own, old }
 //  had: 마지막으로 이어져 있을 때 내 노트에 있던 것 (쪽·획 id, 글자 상자 내용). 지금 없으면 "떨어져 있는 동안 내가 지운 것"
@@ -2528,11 +2678,11 @@ function collabDiff() {
     C.pagesSig = sig; moved = true;
     collabSend({ t: 'pages', list: note.pages.map((p) => ({ id: p.id, w: p.w, h: p.h, bg: p.bg.loading ? { t: 'blank' } : p.bg, say: p.say })) });
   }
-  const live = liveStrokes();
-  for (const p of note.pages) {
+  const live = liveStrokes(), logs = [], dead = new Set((note.collab && note.collab.del) || []);
+  for (const [pi, p] of note.pages.entries()) {
     let sy = C.synced.get(p.id);
-    if (!sy) { sy = { s: new Set(), t: new Map() }; C.synced.set(p.id, sy); }
-    const add = [], del = [], tset = [], tdel = [], now = new Set(), tnow = new Set();
+    if (!sy) { logs.push({ k: 'page+', p: pi + 1, pid: p.id }); sy = { s: new Set(), t: new Map() }; C.synced.set(p.id, sy); }
+    const was = new Map(), add = [], del = [], tset = [], tdel = [], now = new Set(), tnow = new Set();
     for (const s of p.strokes) {
       if (live.has(s)) continue;
       if (!s.id) s.id = uid();
@@ -2540,14 +2690,17 @@ function collabDiff() {
       if (!sy.s.has(s.id)) add.push(s);
     }
     for (const id of sy.s) if (!now.has(id) && !p.strokes.some((s) => s.id === id && live.has(s))) del.push(id);
-    for (const t of p.texts) { tnow.add(t.id); const j = JSON.stringify(t); const b = sy.t.get(t.id); if (b !== j) { if (b) collabOld(note, t.id, b); tset.push(t); sy.t.set(t.id, j); } }
-    for (const id of [...sy.t.keys()]) if (!tnow.has(id)) { tdel.push(id); sy.t.delete(id); }
+    for (const t of p.texts) { tnow.add(t.id); const j = JSON.stringify(t); const b = sy.t.get(t.id); if (b !== j) { if (b) collabOld(note, t.id, b); tset.push(t); was.set(t.id, b); sy.t.set(t.id, j); } }
+    for (const id of [...sy.t.keys()]) if (!tnow.has(id)) { tdel.push(id); was.set(id, sy.t.get(id)); sy.t.delete(id); }
+    logPage(logs, note, pi, add, del, dead); logTexts(logs, pi, p, tset, tdel, was);
     for (const s of add) sy.s.add(s.id);
     for (const id of del) sy.s.delete(id);
     if (add.length || del.length || tset.length || tdel.length) { collabSend({ t: 'pg', id: p.id, add, del, tset, tdel }); moved = true; }
     gone.push(...del, ...tdel); back.push(p.id, ...add.map((s) => s.id), ...tset.map((t) => t.id));
   }
-  for (const id of [...C.synced.keys()]) if (!note.pages.some((p) => p.id === id)) { C.synced.delete(id); gone.push(id); }
+  for (const id of [...C.synced.keys()]) if (!note.pages.some((p) => p.id === id)) { C.synced.delete(id); gone.push(id); logs.push({ k: 'page-', p: C.pnum.get(id) || 0, pid: id }); }
+  C.pnum = new Map(note.pages.map((p, i) => [p.id, i + 1]));
+  logSend(note, logs);
   if (moved) { collabRemember(note, gone, back, true); collabSave(note); }
 }
 // ---- 받은 것 적용 ----
@@ -2584,6 +2737,7 @@ function applyPg(m, from) {
   const sy = C.synced.get(m.id) || { s: new Set(), t: new Map() };
   for (const id of m.del || []) sy.s.delete(id);
   for (const s of m.add || []) sy.s.add(s.id);
+  logSeen({ strokes: m.add || [] });
   for (const id of m.tdel || []) sy.t.delete(id);
   for (const t of note.pages[i].texts) sy.t.set(t.id, JSON.stringify(t));
   C.synced.set(m.id, sy);
@@ -2594,6 +2748,7 @@ function applyPg(m, from) {
       for (const t of note.pages[i].texts) if (t.id !== focused) addTextEl(i, t);
     }
   }
+  if (E.note === note) whoFresh();
   const ph = (m.add || []).flatMap((s) => (s.dmg && s.dmg.ph) || []);
   if (ph.length) dmgAskPhotos(ph, from);
   if (!$('dmgSheet').hidden) dmgPhotos();
@@ -2649,7 +2804,7 @@ async function gotBlob(m) {
 // ---- 노트 전체 주고받기 ----
 function fullOf(note) {
   for (const p of note.pages) for (const s of p.strokes) if (!s.id) s.id = uid();
-  return { t: 'full', shareId: C.shareId, del: (note.collab && note.collab.del) || [], title: note.title, kind: note.kind, tpl: note.tpl,
+  return { t: 'full', shareId: C.shareId, del: (note.collab && note.collab.del) || [], log: note.log || [], title: note.title, kind: note.kind, tpl: note.tpl,
     pages: note.pages.map((p) => ({ ...p, bg: p.bg.loading ? { t: 'blank' } : p.bg })) };
 }
 async function gotFull(m) {
@@ -2673,13 +2828,17 @@ async function finishFull(m) {
   } else {
     note = await createNote(m.tpl || 'blank', { title: m.title, kind: m.kind === 'hwp' ? 'note' : m.kind, pages: m.pages, collab: { shareId: m.shareId } });
   }
+  const had = new Set((m.log || []).map((x) => x.id)), mineLog = (note.log || []).filter((x) => !had.has(x.id));
+  logMerge(note, m.log);
   if (!merged) note.collab = { shareId: m.shareId, del: m.del || [] };
   collabRemember(note);
   await saveNote(note, true);
   C.noteId = note.id; C.has = true;
   markSynced(merged ? { pages: m.pages, title: m.title } : note); // 합쳤으면 받은 것 기준으로 표시해 두고, 아래에서 내 것만 보냄
   collabSend({ t: 'hi', name: myName(), has: true });
+  if (mineLog.length) collabSend({ t: 'log', list: mineLog }); // 떨어져 있던 동안의 내 기록
   if (merged) collabDiff();
+  logSend(note, [{ k: 'in' }]);
   for (const q of C.queue.splice(0)) await collabHandle(q.m, q.from);
   if (!E.note || E.note.id !== note.id) { $('collabSheet').hidden = true; if (E.note) await closeNote(); openNote(note.id); }
   dmgAskPhotos(phIds(note.pages), C.fullFrom);
@@ -2726,6 +2885,7 @@ async function collabHandle(m, from) {
       if (!C.has) { C.queue.push({ m, from }); break; }
       if (m.t === 'pg') applyPg(m, from);
       else if (m.t === 'pages') applyPages(m, from);
+      else if (m.t === 'log') { const n = collabNote(); if (n) { logMerge(n, m.list); collabSave(n); if (!$('logSheet').hidden) logDraw(); } }
       else if (m.t === 'title') { const n = collabNote(); if (n) { n.title = m.v; C.title = m.v; if (E.note === n) $('noteTitle').value = m.v; collabSave(n); } }
   }
 }
@@ -2768,6 +2928,7 @@ async function collabOpen(mode) {
   collabRemember(note, collabGone(note)); saveNote(note);
   markSynced(note);
   C.on = true; C.mode = mode;
+  logSend(note, [{ k: 'open' }], false); // 들어오는 사람에게는 노트와 함께 감
   if (mode === 'nearbyHost') {
     C.pin = rnd(4);
     host.collabNearbyHost(name, `${name} · ${note.title || '노트'}`.slice(0, 60));
@@ -2987,7 +3148,7 @@ window.moaApp = {
     if (!$('phView').hidden) { $('phView').hidden = true; return; }
     if (HW.frame) { const app = HW.frame.contentWindow.hwpApp; if (app && app.ready) app.handleBack(); else closeHwpEditor(); return; }
     if (!$('readBar').hidden) { readerClose(); return; }
-    for (const id of ['askSheet', 'dmgSheet', 'dmgListSheet', 'saveAsSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
+    for (const id of ['askSheet', 'dmgSheet', 'dmgListSheet', 'logSheet', 'saveAsSheet', 'collabSheet', 'noteMenu', 'newSheet', 'infoSheet']) if (!$(id).hidden) { if (id === 'askSheet') $(id).click(); else $(id).hidden = true; return; }
     if (E.note) { closeNote(); return; }
     if (H.query) { $('search').value = ''; H.query = ''; renderGrid(); return; }
     if (host) host.exit();
