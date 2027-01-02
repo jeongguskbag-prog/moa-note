@@ -322,6 +322,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** 프린트: 쪽 그림을 하나씩 받아 모은 뒤 안드로이드 인쇄 창을 띄움 */
+        private var printTitle = ""
+        private var printPages = ArrayList<PrintPdf.Page>()
+        @JavascriptInterface
+        fun printBegin(title: String) { printTitle = title; printPages = ArrayList() }
+        @JavascriptInterface
+        fun printPage(base64: String, w: Int, h: Int) { printPages.add(PrintPdf.Page(Base64.decode(base64, Base64.DEFAULT), w, h)) }
+        @JavascriptInterface
+        fun printShow(wide: Boolean) {
+            val printer = NotePrinter(printTitle, printPages, io)
+            printPages = ArrayList()
+            runOnUiThread {
+                val ok = runCatching { printer.show(this@MainActivity, wide) }.getOrDefault(false)
+                if (!ok) toast(getString(R.string.no_print))
+            }
+        }
+
         /** PDF 를 다른 앱(삼성 노트, 카카오톡, 메일…)으로 보냄 */
         @JavascriptInterface
         fun sharePdf(base64: String, name: String) {

@@ -11,8 +11,8 @@ android {
         applicationId = "com.jeongguskbag.moanote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.7.1"
+        versionCode = 17
+        versionName = "1.8.0"
     }
 
     // 출시용 서명: 키 파일과 비밀번호는 저장소에 넣지 않고 환경 변수로만 받음

@@ -1174,6 +1174,7 @@ window.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === 's') { e.preventDefault(); if (E.note) { flushSave(); toast('노트는 쓰는 대로 저장돼요'); } return; }
+  if (k === 'p') { e.preventDefault(); if (E.note && !document.querySelector('.sheet:not([hidden])')) printNote(E.note); else if (!E.note) toast('프린트할 노트를 먼저 열어 주세요'); return; }
   if (!E.note) return;
   const r = $('pages').getBoundingClientRect(), mx = r.left + r.width / 2, my = r.top + r.height / 2;
   if (k === '=' || k === '+') { e.preventDefault(); zoomTo(E.scale * 1.2, mx, my); return; }
@@ -1357,6 +1358,7 @@ onTap($('noteMenu'), async (e) => {
     case 'saveUnlocked': saveUnlocked(n); break;
     case 'share': exportPdf(n, 'share'); break;
     case 'savePdf': exportPdf(n, 'save'); break;
+    case 'print': printNote(n); break;
     case 'collab': openCollab('editor'); break;
     case 'addPage': addPage(); break;
     case 'delPage': deletePage(); break;
@@ -1453,19 +1455,74 @@ function buildPdf(pages) {
   return out;
 }
 let savingPdf = false;
-async function exportPdf(n, target, asName) {
-  if (!n) return;
+/** 노트의 쪽들을 그림(JPEG)으로. PDF 저장과 프린트가 함께 씀 */
+async function notePages(n, pxW, what) {
   if (E.note && E.note.id === n.id) await flushSave();
   const pages = [];
   dmgNumber(n);
+  for (let i = 0; i < n.pages.length; i++) {
+    busy(true, `${what} 만드는 중… ${i + 1} / ${n.pages.length}`);
+    const pg = n.pages[i];
+    const c = await renderPageTo(pg, pxW / pg.w);
+    pages.push({ jpeg: new Uint8Array(await (await canvasBlob(c, 'image/jpeg', 0.88)).arrayBuffer()), pxW: c.width, pxH: c.height, ptW: pg.w * 0.75, ptH: pg.h * 0.75 });
+    c.width = c.height = 0; // 큰 그림이라 바로 비움
+  }
+  return pages;
+}
+// ---------- 프린트 ----------
+// 쪽마다 종이 한 장에 꽉 차게. 종이 크기·장수·쪽 범위·흑백은 휴대폰·PC 의 인쇄 창에서 고름
+async function printNote(n) {
+  if (!n) return;
   try {
-    for (let i = 0; i < n.pages.length; i++) {
-      busy(true, `PDF 만드는 중… ${i + 1} / ${n.pages.length}`);
-      const pg = n.pages[i];
-      const c = await renderPageTo(pg, BG_W / pg.w);
-      pages.push({ jpeg: new Uint8Array(await (await canvasBlob(c, 'image/jpeg', 0.88)).arrayBuffer()), pxW: c.width, pxH: c.height, ptW: pg.w * 0.75, ptH: pg.h * 0.75 });
+    // 글씨가 또렷하게 A4 기준 약 270dpi. 쪽이 많거나 세로로 아주 긴 쪽은 메모리를 아껴 192dpi
+    const big = n.pages.length > 30 || n.pages.some((p) => p.h / p.w > 2.2);
+    await printPages(await notePages(n, big ? BG_W : 2200, '프린트할 쪽'), n.title || '노트');
+  } catch (e) { toast(`프린트하지 못했어요: ${String(e.message || e)}`, 4000); } finally { busy(false); }
+}
+async function printPages(pages, title) {
+  const wide = pages.filter((p) => p.pxW > p.pxH).length * 2 > pages.length;
+  if (host && host.printShow) { // 안드로이드 인쇄 창
+    host.printBegin(safeName(title));
+    for (const p of pages) host.printPage(bytesToBase64(p.jpeg), p.pxW, p.pxH);
+    host.printShow(wide);
+    return;
+  }
+  if (host && !host.pc) { toast('앱을 새 버전으로 올려 주세요'); return; }
+  // PC: 쪽 그림만 담은 숨은 화면을 만들어 인쇄 창을 띄움. 종이는 많은 쪽 방향으로 두고, 방향이 다른 쪽은 돌려서 채움
+  const old = $('printFrame'); if (old) old.remove();
+  const f = document.createElement('iframe');
+  f.id = 'printFrame';
+  f.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:1100px;border:0';
+  document.body.appendChild(f);
+  const d = f.contentDocument, urls = [];
+  d.open();
+  d.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${esc(safeName(title))}</title><style>@page{size:${wide ? 'landscape' : 'portrait'};margin:8mm}html,body{margin:0;background:#fff}.p{height:calc(100vh - 2px);overflow:hidden;break-after:page}.p:last-child{break-after:auto}img{display:block;width:100%;height:100%;object-fit:contain}</style></head><body></body></html>`);
+  d.close();
+  for (const p of pages) {
+    let blob = new Blob([p.jpeg], { type: 'image/jpeg' });
+    if (p.pxW !== p.pxH && (p.pxW > p.pxH) !== wide) {
+      const im = await createImageBitmap(blob), c = document.createElement('canvas');
+      c.width = p.pxH; c.height = p.pxW;
+      const g = c.getContext('2d'); g.translate(0, p.pxW); g.rotate(-Math.PI / 2); g.drawImage(im, 0, 0); im.close();
+      blob = await canvasBlob(c, 'image/jpeg', 0.92);
+      c.width = c.height = 0;
     }
-  } catch (e) { busy(false); toast(`PDF 를 만들지 못했어요: ${String(e.message || e)}`, 4000); return; }
+    const url = URL.createObjectURL(blob), box = d.createElement('div'), img = d.createElement('img');
+    urls.push(url); box.className = 'p'; img.src = url; box.appendChild(img); d.body.appendChild(box);
+    await img.decode();
+  }
+  busy(false);
+  const w = f.contentWindow;
+  document.title = safeName(title); // 인쇄 목록과 "PDF 로 저장" 의 파일 이름
+  w.addEventListener('afterprint', () => setTimeout(() => { document.title = '모아노트'; f.remove(); urls.forEach((u) => URL.revokeObjectURL(u)); }, 1000));
+  w.focus(); w.print();
+}
+
+async function exportPdf(n, target, asName) {
+  if (!n) return;
+  let pages;
+  try { pages = await notePages(n, BG_W, 'PDF'); }
+  catch (e) { busy(false); toast(`PDF 를 만들지 못했어요: ${String(e.message || e)}`, 4000); return; }
   busy(false);
   const bytes = buildPdf(pages);
   const name = `${safeName(asName || n.title || '노트')}.pdf`;
@@ -2190,7 +2247,7 @@ async function dmgReport(n, f) {
     }
     await add(c, W, HH);
   }
-  return buildPdf(out);
+  return out;
 }
 onTap($('phView'), () => { $('phView').hidden = true; });
 onTap($('dmgListSheet'), async (e) => {
@@ -2207,7 +2264,9 @@ onTap($('dmgListSheet'), async (e) => {
   if (b.dataset.c === 'csv') { saveBytes(dmgCsv(n, f), `${base}_손상물량표.csv`, 'text/csv'); return; }
   busy(true, '보고서 만드는 중…');
   try {
-    const bytes = await dmgReport(n, f), name = `${base}_손상조사보고서.pdf`;
+    const pages = await dmgReport(n, f);
+    if (b.dataset.c === 'print') { await printPages(pages, `${base}_손상조사보고서`); return; }
+    const bytes = buildPdf(pages), name = `${base}_손상조사보고서.pdf`;
     if (b.dataset.c === 'send' && host && host.sharePdf) host.sharePdf(bytesToBase64(bytes), name); else saveBytes(bytes, name, 'application/pdf');
   } catch (err) { toast(`보고서를 만들지 못했어요: ${String(err.message || err)}`, 5000); } finally { busy(false); }
 });

@@ -6,4 +6,5 @@
     <string name="share_failed">Could not send the PDF: %1$s</string>
     <string name="nearby_perm_denied">Nearby devices / Bluetooth permission is needed to work together with nearby phones.</string>
     <string name="no_picker">Could not open the camera or photo app</string>
+    <string name="no_print">Printing is not available on this device. Save as PDF and print it from another device</string>
 </resources>
