@@ -306,7 +306,7 @@ async function importBytes(bytes, name, mime) {
     else if (kind === 'sdoc') pages = await sdocPages(bytes);
     else if (kind === 'dxf') pages = [await cadCheck(await dxfPage(bytes))];
     else if (kind === 'dwg') { busy(true, `${name} 도면 바꾸는 중… (DWG → DXF)`); pages = [await dwgPage(bytes)]; }
-    else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind);
+    else if (kind === 'html' || kind === 'text') pages = await textPages(bytes, kind, name);
     else pages = [await imagePage(bytes, mime)];
     if (!pages.length) throw new Error('쪽이 없어요');
     // HWP 는 원본도 같이 보관 → 나중에 "원본 글자 고치기"·"HWP 로 저장"
@@ -595,30 +595,34 @@ function sdocStrokes(b, k) {
   });
   return out;
 }
-/** 글자를 첫 쪽부터 글자 상자로 채움. 쪽이 모자라면 같은 크기의 빈 쪽을 더함 */
-function fillText(pages, text) {
+/** 글자를 첫 쪽부터 글자 상자로 채움. 쪽이 모자라면 같은 크기의 빈 쪽을 더함. marks: 굵게·제목 자리 */
+function fillText(pages, text, marks = []) {
   text = String(text || '').replace(/\s+$/, '');
   if (!text) return;
   if (!pages.length) pages.push(blankPage('blank'));
   const size = 20, lineH = size * 1.35, perPage = Math.max(1, Math.floor((pages[0].h - 120) / lineH));
   // 긴 줄은 화면에서 접혀 여러 줄이 되므로, 접힌 줄 수로 세어 쪽을 나눔
   const cpl = Math.floor((PAGE_W - 120) / (size * 0.95));
-  let pi = 0, used = 0, buf = [];
+  let pi = 0, used = 0, buf = [], from = 0, at = 0;
   const flush = () => {
-    if (!buf.length) return;
+    if (!buf.length) { from = at; return; }
     if (!pages[pi]) pages.push({ ...blankPage('blank'), h: pages[0].h });
-    pages[pi].texts.push({ id: uid(), x: 60, y: 60, text: buf.join('\n'), size, color: '#111827', w: PAGE_W - 120 });
-    pi++; used = 0; buf = [];
+    const t = { id: uid(), x: 60, y: 60, text: buf.join('\n'), size, color: '#111827', w: PAGE_W - 120 };
+    const m = marks.map(([s, e, k]) => [Math.max(0, s - from), Math.min(t.text.length, e - from), k]).filter(([s, e]) => e > s);
+    if (m.length) t.m = m;
+    pages[pi].texts.push(t);
+    pi++; used = 0; buf = []; from = at;
   };
   for (const whole of text.split('\n')) {
     // 한 쪽보다 긴 문단은 쪽 크기만큼 잘라서
     const max = cpl * perPage;
     for (let o = 0; o === 0 || o < whole.length; o += max) {
       const ln = whole.slice(o, o + max);
-      const need = Math.max(1, Math.ceil(ln.length / cpl));
-      if (used + need > perPage) flush();
-      buf.push(ln); used += need;
+      const z = markScale(marks, at), need = Math.max(1, Math.ceil(ln.length * z / cpl)) * z;
+      if (used + need + (z > 1 ? 3 : 0) > perPage) flush(); // 제목만 쪽 끝에 남지 않게
+      buf.push(ln); used += need; at += ln.length;
     }
+    at++; // 줄 바꿈
   }
   flush();
 }
@@ -680,12 +684,111 @@ function looksText(bytes) {
   const bad = (t.match(/[\ufffd\u0001-\u0008\u000e-\u001f]/g) || []).length;
   return bad <= Math.max(2, t.length / 200);
 }
-async function textPages(bytes, kind) {
+// ---------- 마크다운(AI 가 쓴 글의 #·** 같은 기호) → 제목·굵은 글씨 ----------
+// 글자 상자의 m: [[시작, 끝, 종류]…] 종류 0 굵게, 1~3 제목(큰 것부터)
+const MARK_K = [1, 1.5, 1.25, 1.1];
+function markScale(m, at) { const h = m && m.find(([s, e, k]) => k && s <= at && at < e); return h ? MARK_K[h[2]] : 1; }
+/** 기호를 쓴 글인지: 굵게(**글**)나 작은 제목(## 글)이 둘 이상. 이름이 .md 면 언제나 */
+function isMarkdown(text, ext) {
+  if (/^(md|markdown)$/.test(ext || '')) return true;
+  if (ext && !/^(txt|text)$/.test(ext)) return false; // 프로그램 코드·설정 파일의 # 은 그대로
+  return (text.match(/\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*|^ {0,3}#{2,6} +\S/gm) || []).length >= 2;
+}
+/** 기호를 빼고 { text, m } 으로 */
+function mdText(src) {
+  const lines = [], m = [];
+  let at = 0, code = false;
+  const push = (t) => { lines.push(t); at += t.length + 1; };
+  // 한 줄 안의 기호. 굵은 자리는 m 에 (앞에 붙는 pre 만큼 밀어서)
+  const inline = (t, pre = 0, bold = true) => {
+    let out = '', i = 0, open = -1;
+    const word = /[\p{L}\p{N}_]/u;
+    while (i < t.length) {
+      const c = t[i], rest = t.slice(i);
+      let r;
+      if (c === '\\' && /[\\`*_{}[\]()#+\-.!~|>]/.test(t[i + 1] || '')) { out += t[i + 1]; i += 2; continue; }
+      if (c === '`' && (r = /^(`+)(.+?)\1(?!`)/.exec(rest))) { out += r[2]; i += r[0].length; continue; }
+      if ((r = /^!?\[([^\]]*)\]\(\s*<?([^\s)>]*)>?[^)]*\)/.exec(rest))) { // 링크는 글과 주소를 함께, 그림은 설명만
+        const s = r[1].replace(/\*\*|`/g, '');
+        out += c === '!' || !/^(https?:|mailto:)/.test(r[2]) || s === r[2] ? s : `${s} (${r[2]})`; i += r[0].length; continue;
+      }
+      const two = rest.slice(0, 2);
+      if (two === '**' || (two === '__' && (open >= 0 || !word.test(t[i - 1] || '')))) {
+        if (open >= 0) { if (bold && out.length > open) m.push([at + pre + open, at + pre + out.length, 0]); open = -1; i += 2; continue; }
+        if (/\S/.test(t[i + 2] || '') && t.indexOf(two, i + 3) > 0) { open = out.length; i += 2; continue; }
+      }
+      if (two === '~~' && (r = /^~~(\S(?:.*?\S)?)~~/.exec(rest))) { t = t.slice(0, i) + r[1] + t.slice(i + r[0].length); continue; }
+      if ((c === '*' || c === '_') && t[i + 1] !== c && !word.test(t[i - 1] || '') && (r = (c === '*' ? /^\*([^\s*](?:[^*]*[^\s*])?)\*(?!\*)/ : /^_([^\s_](?:[^_]*[^\s_])?)_(?![\p{L}\p{N}_])/u).exec(rest))) { // 기울임은 기호만 뺌
+        t = t.slice(0, i) + r[1] + t.slice(i + r[0].length); continue;
+      }
+      out += c; i++;
+    }
+    return out;
+  };
+  for (const ln of src.split('\n')) {
+    let r;
+    if (/^ {0,3}(```|~~~)/.test(ln)) { code = !code; continue; }
+    if (code) { push(ln); continue; }
+    if ((r = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/.exec(ln))) {
+      const t = inline(r[2], 0, false);
+      if (t) m.push([at, at + t.length, Math.min(3, r[1].length)]);
+      push(t); continue;
+    }
+    if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(ln)) { push('─'.repeat(30)); continue; }
+    if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(ln)) continue; // 표의 가로줄
+    if ((r = /^\s*\|(.+)\|\s*$/.exec(ln))) { push(inline(r[1].split('|').map((x) => x.trim()).join('  │  '))); continue; }
+    if ((r = /^(\s*)[-*+][ \t]+(?:\[([ xX])\][ \t]+)?(.*)$/.exec(ln))) { const pre = `${r[1]}${r[2] == null ? '•' : r[2] === ' ' ? '☐' : '☑'} `; push(pre + inline(r[3], pre.length)); continue; }
+    if ((r = /^ {0,3}>[ \t]?(.*)$/.exec(ln))) { push(`  ${inline(r[1].replace(/^(>[ \t]?)+/, ''), 2)}`); continue; }
+    push(inline(ln).replace(/[ \t]+$/, ''));
+  }
+  const text = lines.join('\n');
+  return { text, m: m.map(([s, e, k]) => [s, Math.min(e, text.length), k]).filter(([s, e]) => e > s) };
+}
+/** 글자 상자를 고쳤을 때 굵게·제목 자리를 따라 옮김 */
+function moveMarks(m, old, now) {
+  let p = 0, q = 0;
+  old = old.replace(/\n+$/, ''); now = now.replace(/\n+$/, ''); // 끝의 빈 줄 수는 화면에서 읽을 때 달라짐
+  while (p < old.length && p < now.length && old[p] === now[p]) p++;
+  while (q < old.length - p && q < now.length - p && old[old.length - 1 - q] === now[now.length - 1 - q]) q++;
+  const oe = old.length - q, ne = now.length - q, d = ne - oe;
+  return m.map(([s, e, k]) => {
+    s = s < p || (s === p && oe > p) ? s : s >= oe ? s + d : ne;
+    e = e >= oe ? e + d : e < p ? e : p;
+    const br = k ? now.slice(s, e).indexOf('\n') : -1; // 제목은 한 줄까지만
+    return [s, br >= 0 ? s + br : e, k];
+  }).filter(([s, e]) => e > s);
+}
+/** 글을 모양이 같은 조각으로: [{ s, k, b }] k 는 제목 종류, b 는 굵게 */
+function textRuns(t, from, to) {
+  const m = (t.m || []).filter(([s, e]) => e > from && s < to), cut = [...new Set([from, to, ...m.flatMap(([s, e]) => [s, e])])].filter((x) => x >= from && x <= to).sort((a, b) => a - b), out = [];
+  for (let i = 0; i + 1 < cut.length; i++) {
+    const on = m.filter(([s, e]) => s <= cut[i] && e >= cut[i + 1]);
+    out.push({ s: t.text.slice(cut[i], cut[i + 1]), k: (on.find((x) => x[2]) || [0, 0, 0])[2], b: on.length > 0 });
+  }
+  return out;
+}
+const hasMarkdown = (n) => isMarkdown(n.pages.flatMap((p) => p.texts.map((t) => t.text)).join('\n'));
+/** 이미 들어 있는 글자 상자의 기호를 제목·굵은 글씨로. 커진 제목 때문에 쪽을 넘치면 그 상자 글자를 조금 줄임 */
+async function cleanMarkdown(n) {
+  const open = E.note && E.note.id === n.id;
+  if (open) { n = E.note; E.undo.push({ pages: clone(n.pages) }); E.redo = []; updateUndo(); }
+  const g = document.createElement('canvas').getContext('2d');
+  for (const p of n.pages) for (const t of p.texts) {
+    const before = drawText(g, t), r = mdText(t.text), max = Math.max(p.h - 30, before);
+    t.text = r.text; t.m = r.m;
+    while (t.size > 12 && drawText(g, t) > max) t.size -= 0.5;
+  }
+  if (open) { buildPages(); scheduleSave(); } else { await saveNote(n, true); renderGrid(); }
+  toast('기호를 제목과 굵은 글씨로 바꿨어요');
+}
+async function textPages(bytes, kind, name) {
   const src = decodeText(bytes);
   const text = kind === 'html' ? htmlToText(src) : src.replace(/\r\n?/g, '\n');
   if (!text.trim()) throw new Error('글자가 없어요');
   const pages = [blankPage('blank')];
-  fillText(pages, text);
+  const ext = (/\.([^.]+)$/.exec(name || '') || [])[1]?.toLowerCase() || '';
+  const md = kind !== 'html' && isMarkdown(text, ext) ? mdText(text) : null;
+  if (md && md.text.trim()) fillText(pages, md.text, md.m); else fillText(pages, text);
   return pages;
 }
 
@@ -820,6 +923,24 @@ function drawText(g, t) {
   g.textBaseline = 'top';
   const lh = t.size * 1.35, maxW = Math.max(40, t.w || 9999);
   let y = t.y + 2;
+  if (t.m && t.m.length) { // 제목·굵은 글씨가 섞인 글
+    let at = 0;
+    for (const para of String(t.text).split('\n')) {
+      const z = markScale(t.m, at), fs = t.size * z;
+      let x = 0;
+      for (const r of para ? textRuns(t, at, at + para.length) : []) {
+        g.font = `${r.b ? 'bold ' : ''}${fs}px "Noto Sans KR", sans-serif`;
+        let part = '';
+        for (const ch of r.s) {
+          if (x + g.measureText(part + ch).width > maxW && (x || part)) { g.fillText(part, t.x + 4 + x, y); y += fs * 1.35; x = 0; part = ch; } else part += ch;
+        }
+        g.fillText(part, t.x + 4 + x, y); x += g.measureText(part).width;
+      }
+      y += fs * 1.35; at += para.length + 1;
+    }
+    g.restore();
+    return y;
+  }
   for (const para of String(t.text).split('\n')) {
     let line = '';
     for (const ch of para) {
@@ -828,6 +949,7 @@ function drawText(g, t) {
     g.fillText(line, t.x + 4, y); y += lh;
   }
   g.restore();
+  return y; // 글이 끝난 높이
 }
 /** 쪽 하나를 캔버스에 (배경 포함 여부, 배율) */
 async function renderPageTo(page, k, withInk = true) {
@@ -1174,6 +1296,7 @@ window.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === 's') { e.preventDefault(); if (E.note) { flushSave(); toast('노트는 쓰는 대로 저장돼요'); } return; }
+  if (k === 'p') { e.preventDefault(); if (E.note && !document.querySelector('.sheet:not([hidden])')) printNote(E.note); else if (!E.note) toast('프린트할 노트를 먼저 열어 주세요'); return; }
   if (!E.note) return;
   const r = $('pages').getBoundingClientRect(), mx = r.left + r.width / 2, my = r.top + r.height / 2;
   if (k === '=' || k === '+') { e.preventDefault(); zoomTo(E.scale * 1.2, mx, my); return; }
@@ -1229,15 +1352,23 @@ function distSeg(px, py, ax, ay, bx, by) {
 function addTextEl(i, t) {
   const el = document.createElement('div');
   el.className = 'tbox'; el.contentEditable = 'true'; el.spellcheck = false;
-  el.textContent = t.text;
+  const show = () => {
+    if (!t.m || !t.m.length) { el.textContent = t.text; return; }
+    el.replaceChildren(...textRuns(t, 0, t.text.length).map((r) => {
+      if (!r.b) return document.createTextNode(r.s);
+      const b = document.createElement('b'); b.textContent = r.s; if (r.k) b.style.fontSize = `${MARK_K[r.k]}em`;
+      return b;
+    }));
+  };
+  show();
   el.dataset.id = t.id;
   placeTextEl(el, t, i);
   let snap = null;
   el.addEventListener('focus', () => { snap = clone(E.note.pages[i]); });
-  el.addEventListener('input', () => { t.text = el.innerText.replace(/\n$/, ''); t.w = el.offsetWidth / E.scale; scheduleSave(); });
+  el.addEventListener('input', () => { const now = el.innerText.replace(/\n$/, ''); if (t.m) t.m = moveMarks(t.m, t.text, now); t.text = now; t.w = el.offsetWidth / E.scale; scheduleSave(); });
   el.addEventListener('blur', () => {
     const pg = E.note.pages[i];
-    if (!t.text.trim()) { pg.texts = pg.texts.filter((x) => x !== t); el.remove(); }
+    if (!t.text.trim()) { pg.texts = pg.texts.filter((x) => x !== t); el.remove(); } else if (t.m) show();
     if (snap && JSON.stringify(snap.texts) !== JSON.stringify(pg.texts)) { E.undo.push({ i, page: snap }); E.redo = []; updateUndo(); scheduleSave(); }
     snap = null;
   });
@@ -1340,6 +1471,7 @@ function openNoteMenu(n) {
   for (const b of $('noteMenu').querySelectorAll('.hwpOnly')) b.hidden = !n.orig;
   for (const b of $('noteMenu').querySelectorAll('.unlockedOnly')) b.hidden = !n.unlocked;
   $('dmgToggle').textContent = dmgOn ? '🔧 손상 조사 도구 끄기' : '🔧 손상 조사 도구 켜기 (균열·백태·박락…)';
+  for (const b of $('noteMenu').querySelectorAll('.mdOnly')) b.hidden = !hasMarkdown(n);
   for (const b of $('noteMenu').querySelectorAll('.dmgOnly')) b.hidden = !dmgHas(n);
   $('noteMenu').hidden = false;
 }
@@ -1357,6 +1489,8 @@ onTap($('noteMenu'), async (e) => {
     case 'saveUnlocked': saveUnlocked(n); break;
     case 'share': exportPdf(n, 'share'); break;
     case 'savePdf': exportPdf(n, 'save'); break;
+    case 'print': printNote(n); break;
+    case 'md': await cleanMarkdown(n); break;
     case 'collab': openCollab('editor'); break;
     case 'addPage': addPage(); break;
     case 'delPage': deletePage(); break;
@@ -1453,19 +1587,74 @@ function buildPdf(pages) {
   return out;
 }
 let savingPdf = false;
-async function exportPdf(n, target, asName) {
-  if (!n) return;
+/** 노트의 쪽들을 그림(JPEG)으로. PDF 저장과 프린트가 함께 씀 */
+async function notePages(n, pxW, what) {
   if (E.note && E.note.id === n.id) await flushSave();
   const pages = [];
   dmgNumber(n);
+  for (let i = 0; i < n.pages.length; i++) {
+    busy(true, `${what} 만드는 중… ${i + 1} / ${n.pages.length}`);
+    const pg = n.pages[i];
+    const c = await renderPageTo(pg, pxW / pg.w);
+    pages.push({ jpeg: new Uint8Array(await (await canvasBlob(c, 'image/jpeg', 0.88)).arrayBuffer()), pxW: c.width, pxH: c.height, ptW: pg.w * 0.75, ptH: pg.h * 0.75 });
+    c.width = c.height = 0; // 큰 그림이라 바로 비움
+  }
+  return pages;
+}
+// ---------- 프린트 ----------
+// 쪽마다 종이 한 장에 꽉 차게. 종이 크기·장수·쪽 범위·흑백은 휴대폰·PC 의 인쇄 창에서 고름
+async function printNote(n) {
+  if (!n) return;
   try {
-    for (let i = 0; i < n.pages.length; i++) {
-      busy(true, `PDF 만드는 중… ${i + 1} / ${n.pages.length}`);
-      const pg = n.pages[i];
-      const c = await renderPageTo(pg, BG_W / pg.w);
-      pages.push({ jpeg: new Uint8Array(await (await canvasBlob(c, 'image/jpeg', 0.88)).arrayBuffer()), pxW: c.width, pxH: c.height, ptW: pg.w * 0.75, ptH: pg.h * 0.75 });
+    // 글씨가 또렷하게 A4 기준 약 270dpi. 쪽이 많거나 세로로 아주 긴 쪽은 메모리를 아껴 192dpi
+    const big = n.pages.length > 30 || n.pages.some((p) => p.h / p.w > 2.2);
+    await printPages(await notePages(n, big ? BG_W : 2200, '프린트할 쪽'), n.title || '노트');
+  } catch (e) { toast(`프린트하지 못했어요: ${String(e.message || e)}`, 4000); } finally { busy(false); }
+}
+async function printPages(pages, title) {
+  const wide = pages.filter((p) => p.pxW > p.pxH).length * 2 > pages.length;
+  if (host && host.printShow) { // 안드로이드 인쇄 창
+    host.printBegin(safeName(title));
+    for (const p of pages) host.printPage(bytesToBase64(p.jpeg), p.pxW, p.pxH);
+    host.printShow(wide);
+    return;
+  }
+  if (host && !host.pc) { toast('앱을 새 버전으로 올려 주세요'); return; }
+  // PC: 쪽 그림만 담은 숨은 화면을 만들어 인쇄 창을 띄움. 종이는 많은 쪽 방향으로 두고, 방향이 다른 쪽은 돌려서 채움
+  const old = $('printFrame'); if (old) old.remove();
+  const f = document.createElement('iframe');
+  f.id = 'printFrame';
+  f.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:1100px;border:0';
+  document.body.appendChild(f);
+  const d = f.contentDocument, urls = [];
+  d.open();
+  d.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${esc(safeName(title))}</title><style>@page{size:${wide ? 'landscape' : 'portrait'};margin:8mm}html,body{margin:0;background:#fff}.p{height:calc(100vh - 2px);overflow:hidden;break-after:page}.p:last-child{break-after:auto}img{display:block;width:100%;height:100%;object-fit:contain}</style></head><body></body></html>`);
+  d.close();
+  for (const p of pages) {
+    let blob = new Blob([p.jpeg], { type: 'image/jpeg' });
+    if (p.pxW !== p.pxH && (p.pxW > p.pxH) !== wide) {
+      const im = await createImageBitmap(blob), c = document.createElement('canvas');
+      c.width = p.pxH; c.height = p.pxW;
+      const g = c.getContext('2d'); g.translate(0, p.pxW); g.rotate(-Math.PI / 2); g.drawImage(im, 0, 0); im.close();
+      blob = await canvasBlob(c, 'image/jpeg', 0.92);
+      c.width = c.height = 0;
     }
-  } catch (e) { busy(false); toast(`PDF 를 만들지 못했어요: ${String(e.message || e)}`, 4000); return; }
+    const url = URL.createObjectURL(blob), box = d.createElement('div'), img = d.createElement('img');
+    urls.push(url); box.className = 'p'; img.src = url; box.appendChild(img); d.body.appendChild(box);
+    await img.decode();
+  }
+  busy(false);
+  const w = f.contentWindow;
+  document.title = safeName(title); // 인쇄 목록과 "PDF 로 저장" 의 파일 이름
+  w.addEventListener('afterprint', () => setTimeout(() => { document.title = '모아노트'; f.remove(); urls.forEach((u) => URL.revokeObjectURL(u)); }, 1000));
+  w.focus(); w.print();
+}
+
+async function exportPdf(n, target, asName) {
+  if (!n) return;
+  let pages;
+  try { pages = await notePages(n, BG_W, 'PDF'); }
+  catch (e) { busy(false); toast(`PDF 를 만들지 못했어요: ${String(e.message || e)}`, 4000); return; }
   busy(false);
   const bytes = buildPdf(pages);
   const name = `${safeName(asName || n.title || '노트')}.pdf`;
@@ -1729,7 +1918,7 @@ function speechParts(text, skip) {
 /** 쪽에서 읽을 글: 가져온 문서의 글 + 글자 도구로 쓴 글(위에서 아래로) */
 function pageSpeech(pg) {
   const boxes = [...(pg.texts || [])].sort((a, b) => a.y - b.y || a.x - b.x).map((t) => t.text);
-  return [pg.say || '', ...boxes].filter((t) => t && t.trim()).join('\n');
+  return [pg.say || '', ...boxes].filter((t) => t && t.trim()).join('\n').replace(/─{3,}/g, '');
 }
 /** 이 기능 전에 가져온 HWP 노트: 원본이 있으면 지금 읽을 글을 만들어 둠 */
 async function ensureSay(n) {
@@ -2190,7 +2379,7 @@ async function dmgReport(n, f) {
     }
     await add(c, W, HH);
   }
-  return buildPdf(out);
+  return out;
 }
 onTap($('phView'), () => { $('phView').hidden = true; });
 onTap($('dmgListSheet'), async (e) => {
@@ -2207,7 +2396,9 @@ onTap($('dmgListSheet'), async (e) => {
   if (b.dataset.c === 'csv') { saveBytes(dmgCsv(n, f), `${base}_손상물량표.csv`, 'text/csv'); return; }
   busy(true, '보고서 만드는 중…');
   try {
-    const bytes = await dmgReport(n, f), name = `${base}_손상조사보고서.pdf`;
+    const pages = await dmgReport(n, f);
+    if (b.dataset.c === 'print') { await printPages(pages, `${base}_손상조사보고서`); return; }
+    const bytes = buildPdf(pages), name = `${base}_손상조사보고서.pdf`;
     if (b.dataset.c === 'send' && host && host.sharePdf) host.sharePdf(bytesToBase64(bytes), name); else saveBytes(bytes, name, 'application/pdf');
   } catch (err) { toast(`보고서를 만들지 못했어요: ${String(err.message || err)}`, 5000); } finally { busy(false); }
 });

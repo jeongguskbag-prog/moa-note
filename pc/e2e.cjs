@@ -83,6 +83,12 @@ const gone = (c, ms) => Promise.race([c.done.then(() => true), sleep(ms).then(()
   fs.writeFileSync(hwp, Buffer.from(await a.evaluate(async () => { const m = await import('/engine/rhwp.js'); await m.default('/engine/rhwp_bg.wasm'); const d = m.HwpDocument.createEmpty(); d.createBlankDocument(); return [...d.exportHwp()]; })));
   ok(await a.evaluate(() => getComputedStyle(document.querySelector('#noteMenu [data-c=share]')).display) === 'none', '"보내기" 는 PC 에서 숨김');
 
+  // 프린트: 인쇄 창은 사람이 눌러야 하므로 불렸는지와 내용만 봄
+  await a.evaluate(() => { const o = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow'); Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', { ...o, get() { const w = o.get.call(this); if (this.id === 'printFrame') w.print = () => { window.printed = { title: document.title, n: w.document.images.length, px: w.document.images[0].naturalWidth * w.document.images[0].naturalHeight }; w.dispatchEvent(new Event('afterprint')); }; return w; } }); });
+  await a.keyboard.press(mac ? 'Meta+p' : 'Control+p'); await a.waitForFunction(() => window.printed);
+  const pr = await a.evaluate(() => window.printed); ok(pr.n === 1 && pr.px > 2e6 && pr.title === 'sample-plan-2018', '프린트', JSON.stringify(pr));
+  await sleep(1300); ok(await a.evaluate(() => !document.querySelector('#printFrame') && document.title === '모아노트'), '프린트 뒤 정리');
+
   // 두 번째로 켜면서 파일 넘기기 (DWG 변환기, HWP 엔진까지)
   await home(a);
   for (const x of [path.join(SAMPLE, 'sample-2018.dwg'), pdf, hwp, ...(process.env.MORE || '').split(path.delimiter).filter(Boolean)]) {
