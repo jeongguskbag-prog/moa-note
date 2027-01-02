@@ -173,3 +173,16 @@ body[data-screen="home"] .editorOnly, body[data-screen="editor"] .homeOnly { dis
 #dmgPh button { position: absolute; top: 3px; right: 3px; width: 32px; height: 32px; border: 0; border-radius: 16px; background: rgba(0,0,0,.6); color: #fff; font-size: 15px; }
 #phView { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.92); display: flex; align-items: center; justify-content: center; }
 #phView img { max-width: 100%; max-height: 100%; }
+
+/* 누가 썼는지·작업 기록 */
+#penBar .who { flex: none; font-size: 13.5px; font-weight: 700; color: var(--c); display: inline-flex; align-items: center; gap: 5px; }
+#penBar .who::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--c); }
+#penBar .who small { color: var(--muted); font-weight: 400; }
+#logSheet .box > * { flex: none; }
+#logList { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px; }
+#logList > div { padding: 8px 0; border-bottom: 1px solid var(--line); }
+#logList > div:last-child { border-bottom: 0; }
+#logList small { color: var(--muted); font-size: 12px; }
+#logList p { margin: 2px 0 0; font-size: 14.5px; overflow-wrap: anywhere; }
+#logList p span { display: block; color: var(--muted); font-size: 13px; }
+#logWho button { --c: var(--brand); }

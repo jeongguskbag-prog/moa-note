@@ -96,6 +96,8 @@
     <button data-c="saveAs" class="wide">💾 다른 이름으로 저장</button>
     <button data-c="collab" class="wide editorOnly main">👥 현장에서 함께 쓰기 (최대 4명)</button>
     <button data-c="dmgTool" id="dmgToggle" class="wide editorOnly">🔧 손상 조사 도구 켜기</button>
+    <button data-c="who" class="wide editorOnly whoOnly" hidden>👤 누가 썼는지 보기</button>
+    <button data-c="log" class="wide logOnly" hidden>🕘 작업 기록 (누가 언제 무엇을)</button>
     <button data-c="dmgList" class="wide dmgOnly" hidden>📋 손상물량표 · 보고서</button>
     <button data-c="addPage" class="wide editorOnly">빈 쪽 추가</button>
     <button data-c="delPage" class="wide editorOnly">지금 보는 쪽 지우기</button>
@@ -147,6 +149,19 @@
     <button data-c="print" class="wide needs">🖨️ 보고서 프린트</button>
     <button data-c="send" class="wide needs">📤 보고서 보내기 (카톡·메일…)</button>
     <button data-c="csv" class="wide needs">📊 엑셀용 물량표 저장 (.csv)</button>
+    <button data-c="cancel" class="wide ghost">닫기</button>
+  </div>
+</div>
+
+<!-- 함께 쓴 작업 기록 -->
+<div id="logSheet" class="sheet" hidden>
+  <div class="box">
+    <div class="title">🕘 작업 기록</div>
+    <p class="muted small">함께 쓰는 동안 누가 무엇을 했는지예요. 이름은 각자 앱에 적은 이름이에요.</p>
+    <div id="logWho" class="chips small"></div>
+    <div id="logList"></div>
+    <p id="logMore" class="muted small" hidden>화면에는 최근 400개만 나와요. 전체는 파일로 저장하세요.</p>
+    <button data-c="csv" class="wide main">📊 엑셀용 파일로 저장 (.csv)</button>
     <button data-c="cancel" class="wide ghost">닫기</button>
   </div>
 </div>
