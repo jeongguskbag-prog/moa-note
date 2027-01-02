@@ -697,8 +697,8 @@ function isMarkdown(text, ext) {
 /** 기호를 빼고 { text, m } 으로 */
 function mdText(src) {
   const lines = [], m = [];
-  let at = 0, code = false;
-  const push = (t) => { lines.push(t); at += t.length + 1; };
+  let at = 0, code = false, rule = false;
+  const push = (t) => { if (rule && !t.trim() && (!lines.length || !lines[lines.length - 1].trim())) return; rule = false; lines.push(t); at += t.length + 1; };
   // 한 줄 안의 기호. 굵은 자리는 m 에 (앞에 붙는 pre 만큼 밀어서)
   const inline = (t, pre = 0, bold = true) => {
     let out = '', i = 0, open = -1;
@@ -734,7 +734,7 @@ function mdText(src) {
       if (t) m.push([at, at + t.length, Math.min(3, r[1].length)]);
       push(t); continue;
     }
-    if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(ln)) { push('─'.repeat(30)); continue; }
+    if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(ln)) { rule = true; continue; } // 구분선(---)은 그리지 않음
     if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(ln)) continue; // 표의 가로줄
     if ((r = /^\s*\|(.+)\|\s*$/.exec(ln))) { push(inline(r[1].split('|').map((x) => x.trim()).join('  │  '))); continue; }
     if ((r = /^(\s*)[-*+][ \t]+(?:\[([ xX])\][ \t]+)?(.*)$/.exec(ln))) { const pre = `${r[1]}${r[2] == null ? '•' : r[2] === ' ' ? '☐' : '☑'} `; push(pre + inline(r[3], pre.length)); continue; }
@@ -767,19 +767,29 @@ function textRuns(t, from, to) {
   }
   return out;
 }
-const hasMarkdown = (n) => isMarkdown(n.pages.flatMap((p) => p.texts.map((t) => t.text)).join('\n'));
+const OLD_RULE = /^─{30}$/m; // 1.8.1~1.9.0 이 --- 대신 넣던 줄
+const hasMarkdown = (n) => { const all = n.pages.flatMap((p) => p.texts.map((t) => t.text)).join('\n'); return OLD_RULE.test(all) || isMarkdown(all); };
+function dropRules(t) {
+  while (OLD_RULE.test(t.text)) {
+    const now = t.text.replace(/(^|\n)\n─{30}\n(?=\n)|^─{30}(?:\n+|$)|\n─{30}$/m, '$1');
+    if (now === t.text) break;
+    if (t.m) t.m = moveMarks(t.m, t.text, now);
+    t.text = now;
+  }
+}
 /** 이미 들어 있는 글자 상자의 기호를 제목·굵은 글씨로. 커진 제목 때문에 쪽을 넘치면 그 상자 글자를 조금 줄임 */
 async function cleanMarkdown(n) {
   const open = E.note && E.note.id === n.id;
   if (open) { n = E.note; E.undo.push({ pages: clone(n.pages) }); E.redo = []; updateUndo(); }
   const g = document.createElement('canvas').getContext('2d');
   for (const p of n.pages) for (const t of p.texts) {
-    const before = drawText(g, t), r = mdText(t.text), max = Math.max(p.h - 30, before);
-    t.text = r.text; t.m = r.m;
+    const before = drawText(g, t), max = Math.max(p.h - 30, before);
+    dropRules(t);
+    if (!t.m || !t.m.length || isMarkdown(t.text)) { const r = mdText(t.text); t.text = r.text; t.m = r.m; } // 이미 바꾼 글의 굵은 글씨는 그대로
     while (t.size > 12 && drawText(g, t) > max) t.size -= 0.5;
   }
   if (open) { buildPages(); scheduleSave(); } else { await saveNote(n, true); renderGrid(); }
-  toast('기호를 제목과 굵은 글씨로 바꿨어요');
+  toast('글 속 기호와 줄을 정리했어요');
 }
 async function textPages(bytes, kind, name) {
   const src = decodeText(bytes);
